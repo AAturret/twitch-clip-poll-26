@@ -50,6 +50,21 @@ class Config:
         self.max_weight_tolerance = int(os.environ.get("MAX_WEIGHT_TOLERANCE", "2"))
         self.session_ttl_seconds = int(os.environ.get("SESSION_TTL_SECONDS", "1800"))
         self.poll_title = os.environ.get("POLL_TITLE", "Clips 2026 - Ranked Tier List")
+        self.poll_description = os.environ.get("POLL_DESCRIPTION") or (
+            "Obejrzyj klipy, ułóż własną tierlistę i zagłosuj!"
+        )
+        self.theme_color = os.environ.get("POLL_THEME_COLOR") or "#9146FF"
+        if not re.fullmatch(r"#[0-9a-fA-F]{6}", self.theme_color):
+            raise ValueError("POLL_THEME_COLOR must be a #RRGGBB color.")
+        self.public_url = os.environ.get("POLL_PUBLIC_URL", "").strip()
+        if self.public_url:
+            url = urlparse(self.public_url)
+            if (url.scheme not in ("https", "http") or not url.hostname or url.username is not None
+                    or url.path not in ("", "/") or url.params or url.query or url.fragment
+                    or any(c.isspace() or c in "?#\\;" for c in self.public_url)):
+                raise ValueError("POLL_PUBLIC_URL must be an HTTP(S) origin without a path.")
+            _ = url.port  # Validate the optional port.
+            self.public_url = self.public_url.rstrip("/")
         self.starts_per_minute = int(os.environ.get("STARTS_PER_MINUTE", "120"))
         if self.starts_per_minute < 0:
             raise ValueError("STARTS_PER_MINUTE cannot be negative.")
@@ -656,8 +671,43 @@ def render_stats_html(data: dict[str, Any]) -> bytes:
     return page.encode("utf-8")
 
 
+def render_poll(cfg: Config) -> bytes:
+    """Render metadata for crawlers without trusting Host or proxy headers."""
+    title = html.escape(cfg.poll_title)
+    description = html.escape(cfg.poll_description)
+    tags = f"""<title>{title}</title>
+  <meta name="description" content="{description}">
+  <meta name="theme-color" content="{cfg.theme_color}">
+  <meta property="og:type" content="website">
+  <meta property="og:locale" content="pl_PL">
+  <meta property="og:title" content="{title}">
+  <meta property="og:description" content="{description}">
+  <meta name="twitter:title" content="{title}">
+  <meta name="twitter:description" content="{description}">"""
+    if cfg.public_url:
+        origin = html.escape(cfg.public_url)
+        tags += f"""
+  <link rel="canonical" href="{origin}/">
+  <meta property="og:url" content="{origin}/">
+  <meta property="og:image" content="{origin}/preview.png">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="{title}">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:image" content="{origin}/preview.png">
+  <meta name="twitter:image:alt" content="{title}">"""
+    page = cfg.poll_html.read_text(encoding="utf-8")
+    return page.replace("<!-- poll-metadata -->", tags, 1).encode("utf-8")
+
+
 def make_handler(store: PollStore) -> type[BaseHTTPRequestHandler]:
-    drafts = Path(__file__).with_name("drafts.js")
+    root = Path(__file__).parent
+    assets = {
+        "/drafts.js": (root / "drafts.js", "text/javascript; charset=utf-8"),
+        "/preview.png": (root / "static/preview.png", "image/png"),
+        "/favicon.jpg": (root / "static/favicon.jpg", "image/jpeg"),
+    }
 
     # Count direct peers only. Forwarded headers are not trusted.
     starts = Counter()
@@ -703,7 +753,8 @@ def make_handler(store: PollStore) -> type[BaseHTTPRequestHandler]:
                 for key, val in extra_headers.items():
                     self.send_header(key, val)
             self.end_headers()
-            self.wfile.write(body)
+            if self.command != "HEAD":
+                self.wfile.write(body)
 
         def _send_json(
             self, status: int, data: Any, extra_headers: dict[str, str] | None = None
@@ -737,13 +788,19 @@ def make_handler(store: PollStore) -> type[BaseHTTPRequestHandler]:
             )
             return False
 
+        def do_HEAD(self) -> None:
+            if urlparse(self.path).path in assets or urlparse(self.path).path == "/":
+                self.do_GET()
+            else:
+                self.send_error(HTTPStatus.NOT_FOUND)
+
         def do_GET(self) -> None:
             path = urlparse(self.path).path
 
             if path == "/health":
                 try:
                     mode, tiers = store.get_mode_and_tiers()
-                    for asset in (store.cfg.poll_html, drafts):
+                    for asset in (store.cfg.poll_html, *(file for file, _ in assets.values())):
                         with asset.open("rb") as stream:
                             if not stream.read(1):
                                 raise ValueError("Empty asset")
@@ -762,12 +819,13 @@ def make_handler(store: PollStore) -> type[BaseHTTPRequestHandler]:
                 )
                 return
 
-            if path == "/drafts.js":
-                self._send(HTTPStatus.OK, drafts.read_bytes(), "text/javascript; charset=utf-8")
+            if path in assets:
+                file, mime = assets[path]
+                self._send(HTTPStatus.OK, file.read_bytes(), mime)
                 return
 
             if path == "/":
-                body = store.cfg.poll_html.read_bytes()
+                body = render_poll(store.cfg)
                 self._send(HTTPStatus.OK, body, "text/html; charset=utf-8")
                 return
 

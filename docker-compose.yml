@@ -10,7 +10,10 @@ services:
     ports:
       - "8000:8000"
     environment:
-      POLL_TITLE: "Najlepsze Klipy Avalkiza 2026"
+      POLL_TITLE: "${POLL_TITLE:-Najlepsze Klipy Avalkiza 2026}"
+      POLL_PUBLIC_URL: "${POLL_PUBLIC_URL:-}"
+      POLL_DESCRIPTION: "${POLL_DESCRIPTION:-}"
+      POLL_THEME_COLOR: "${POLL_THEME_COLOR:-}"
       ADMIN_USER: admin
       ADMIN_PASSWORD: "${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in .env}"
       ITEMS_PER_ROUND: 7

@@ -12,6 +12,18 @@ Compose wymaga hasła. Przy uruchomieniu bez Compose brak hasła blokuje
 Domyślny login to `admin`. Możesz go zmienić w `ADMIN_USER` w Compose.
 Surowy eksport zawiera identyfikatory przeglądarek i rund. Nie publikuj go.
 
+## Podgląd linku na Discordzie i X
+
+Ustaw w `.env` publiczny adres ankiety, np. `POLL_PUBLIC_URL=https://poll.example.org`
+(bez ścieżki), a następnie uruchom `docker compose up -d --build`.
+Serwer wstawia metadane do HTML przed uruchomieniem JavaScriptu. Bez adresu
+publicznego pomija adres kanoniczny i metadane obrazu.
+
+Tekst i kolor ustawisz przez `POLL_TITLE`, `POLL_DESCRIPTION` i `POLL_THEME_COLOR`
+(np. `"#9146FF"`). Pliki `static/preview.png` (1200 × 630) i `static/favicon.jpg`
+(64 × 64) możesz wymienić przed zbudowaniem obrazu. Strona `/` i grafika
+`/preview.png` muszą być dostępne dla robotów bez logowania.
+
 ## Pobieranie klipów
 
 Dane aplikacji Twitch (`TWITCH_CLIENT_ID` i `TWITCH_CLIENT_SECRET`) wpisz do

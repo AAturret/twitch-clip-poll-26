@@ -114,10 +114,10 @@ class PollTests(unittest.TestCase):
         self.addCleanup(server.shutdown)
         self.address = server.server_address
 
-    def request(self, path, body=None, **headers):
+    def request(self, path, body=None, method=None, **headers):
         client = HTTPConnection(*self.address, timeout=5)
         try:
-            client.request("GET" if body is None else "POST", path, body, headers)
+            client.request(method or ("GET" if body is None else "POST"), path, body, headers)
             response = client.getresponse()
             return response.status, response.read(), response.headers
         finally:
@@ -141,6 +141,45 @@ class PollTests(unittest.TestCase):
         self.store = app.PollStore(self.cfg)
         self.cfg.poll_html = self.cfg.data_dir / "missing"
         self.assertEqual(self.request("/health")[0], 503)
+
+    def test_preview(self):
+        with patch.dict("os.environ", {
+            "POLL_PUBLIC_URL": "https://poll.example.org/",
+            "POLL_TITLE": 'Klipy <2026> & "więcej"',
+            "POLL_DESCRIPTION": 'Głosuj!"><script>bad()</script>',
+            "POLL_THEME_COLOR": "#123456",
+        }, clear=True):
+            cfg = app.Config()
+        cfg.poll_html = self.cfg.poll_html
+        self.store.cfg = cfg
+        self.start_server()
+        status, body, _ = self.request("/", Host="untrusted.example")
+        self.assertEqual(status, 200)
+        head = body.decode().split("</head>")[0]
+        self.assertIn('content="Klipy &lt;2026&gt; &amp; &quot;więcej&quot;"', head)
+        self.assertNotIn("<script>bad()", head)
+        self.assertNotIn("untrusted.example", head)
+        self.assertIn('name="theme-color" content="#123456"', head)
+        self.assertIn('property="og:url" content="https://poll.example.org/"', head)
+        self.assertEqual(head.count("https://poll.example.org/preview.png"), 2)
+        self.assertIn('name="twitter:card" content="summary_large_image"', head)
+        for path, mime in (("/preview.png", "image/png"), ("/favicon.jpg", "image/jpeg")):
+            status, data, headers = self.request(path)
+            self.assertEqual(status, 200)
+            self.assertEqual(headers["Content-Type"], mime)
+            status, empty, head_headers = self.request(path, method="HEAD")
+            self.assertEqual((status, empty), (200, b""))
+            self.assertEqual(int(head_headers["Content-Length"]), len(data))
+            if mime == "image/png":
+                self.assertEqual(data[16:24], bytes.fromhex("000004b000000276"))
+        self.assertEqual(self.request("/static/../app.py")[0], 404)
+
+    def test_preview_origin(self):
+        self.assertNotIn(b'property="og:image"', app.render_poll(self.cfg))
+        for url in ("file:///tmp", "https://user@site.org", "https://site.org/path"):
+            with patch.dict("os.environ", {"POLL_PUBLIC_URL": url}, clear=True):
+                with self.assertRaises(ValueError):
+                    app.Config()
 
     def test_http_vote(self):
         self.start_server()
