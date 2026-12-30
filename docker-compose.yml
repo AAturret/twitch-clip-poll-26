@@ -1,0 +1,24 @@
+services:
+  poll:
+    build: .
+    container_name: clip_poll
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      POLL_TITLE: "Najlepsze Klipy Avalkiza 2026"
+      ITEMS_PER_ROUND: 7
+      SESSION_TTL_SECONDS: 1800
+      CLIPS_CSV: /config/clips.csv
+      TIERS_FILE: /config/tiers.json
+      POLL_HTML: /app/poll.html
+    volumes:
+      - poll_data:/data
+      - ./clips.csv:/config/clips.csv:ro
+      - ./tiers.json:/config/tiers.json:ro
+      # Select poll configuration
+      - ./poll_single.html:/app/poll.html:ro
+      # - ./poll_double_sf.html:/app/poll.html:ro
+
+volumes:
+  poll_data:
