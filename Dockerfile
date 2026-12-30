@@ -7,6 +7,7 @@ RUN useradd --create-home --uid 1000 appuser \
 WORKDIR /app
 
 COPY app.py poll.html drafts.js ./
+COPY static/ ./static/
 
 USER appuser
 
