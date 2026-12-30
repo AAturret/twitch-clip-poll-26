@@ -10,6 +10,7 @@ services:
       ADMIN_USER: admin
       ADMIN_PASSWORD: "admin"
       ITEMS_PER_ROUND: 7
+      MAX_WEIGHT_TOLERANCE: 2
       SESSION_TTL_SECONDS: 1800
       CLIPS_CSV: /config/clips.csv
       TIERS_FILE: /config/tiers.json

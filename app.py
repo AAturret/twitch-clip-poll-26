@@ -42,6 +42,7 @@ class Config:
         self.poll_html = Path(os.environ.get("POLL_HTML", "/app/poll.html"))
         self.data_dir = Path(os.environ.get("DATA_DIR", "/data"))
         self.items_per_round = int(os.environ.get("ITEMS_PER_ROUND", "7"))
+        self.max_weight_tolerance = int(os.environ.get("MAX_WEIGHT_TOLERANCE", "2"))
         self.session_ttl_seconds = int(os.environ.get("SESSION_TTL_SECONDS", "1800"))
         self.poll_title = os.environ.get("POLL_TITLE", "Clips 2026 - Ranked Tier List")
         self.admin_user = os.environ.get("ADMIN_USER", "admin")
@@ -234,36 +235,45 @@ class PollStore:
         return completed_counts, active_counts, sessions
 
     def allocate_session(self, voter_id: str) -> dict[str, Any]:
-        """Select K clips via Adaptive Least-Filled, excluding clips already rated by voter."""
+        """Select K distinct clips via Adaptive Least-Filled; never blocks when <K unseen remain."""
         k = self.cfg.items_per_round
         mode, tiers = self.get_mode_and_tiers()
         total_capacity = sum(t["max_clips"] for t in tiers)
         if total_capacity < k:
             raise ValueError(f"Total tier capacity ({total_capacity}) is smaller than {k} clips.")
+        if len(self.clips) < k:
+            raise ValueError(f"Clip pool ({len(self.clips)}) is smaller than {k} clips per round.")
 
         with self.lock, self._connect() as conn:
             completed_counts, active_counts, _ = self._compute_exposure(conn)
-            seen_rows = conn.execute(
-                "SELECT DISTINCT clip_id FROM votes WHERE voter_id = ?", (voter_id,)
+            voter_rows = conn.execute(
+                "SELECT clip_id, COUNT(*) AS cnt FROM votes WHERE voter_id = ? GROUP BY clip_id",
+                (voter_id,),
             ).fetchall()
-            already_rated = {r["clip_id"] for r in seen_rows}
+            voter_counts: Counter[str] = Counter({r["clip_id"]: int(r["cnt"]) for r in voter_rows})
 
-            eligible = [c for c in self.clips if c["id"] not in already_rated]
-            if len(eligible) < k:
-                raise ValueError(
-                    f"Only {len(eligible)} unrated clips remain for your browser (need {k}). "
-                    "Thanks for rating almost the entire pool!"
-                )
+            weights = {
+                c["id"]: completed_counts[c["id"]] + active_counts[c["id"]]
+                for c in self.clips
+            }
+            min_weight = min(weights.values())
+            max_allowed = min_weight + max(0, self.cfg.max_weight_tolerance)
 
-            # Group by lowest effective exposure (completed + active) and shuffle ties
-            buckets: dict[int, list[dict[str, str]]] = defaultdict(list)
-            for clip in eligible:
-                weight = completed_counts[clip["id"]] + active_counts[clip["id"]]
-                buckets[weight].append(clip)
+            # Priority:
+            # 1) Within global balance tolerance (weight <= min_weight + 2)
+            # 2) Fewest prior ratings by this voter (unseen clips first)
+            # 3) Lowest global exposure weight (Adaptive Least-Filled)
+            buckets: dict[tuple[int, int, int], list[dict[str, str]]] = defaultdict(list)
+            for clip in self.clips:
+                cid = clip["id"]
+                w = weights[cid]
+                vc = voter_counts[cid]
+                over_tol = 0 if w <= max_allowed else 1
+                buckets[(over_tol, vc, w)].append(clip)
 
             selected: list[dict[str, str]] = []
-            for weight in sorted(buckets.keys()):
-                group = buckets[weight]
+            for key in sorted(buckets.keys()):
+                group = buckets[key]
                 random.shuffle(group)
                 need = k - len(selected)
                 selected.extend(group[:need])
