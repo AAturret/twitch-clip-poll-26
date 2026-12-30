@@ -9,14 +9,15 @@ python fetch_clips.py <channel url> --client-id <CLIENT_ID> --client-secret <CLI
 
 ## Poll configuration
 
-- `poll_single.html` - w każdej kategori może być max jeden klip.
-- `poll_double_sf.html` - w kategoriach od S do F po dwa klipy w kategori, reszta po jednym.
+- `poll_single.html` - w każdej kategorii może być max jeden klip.
+- `poll_double_sf.html` - w kategoriach od A do F po dwa klipy w kategorii, reszta (SS, S, FF) po jednym.
+- `ADMIN_USER` / `ADMIN_PASSWORD` w `docker-compose.yml` - za hasłem `/stats`, `/export/ranking.csv` i `/export/votes.csv`.
 
 - `docker-compose.yml` 
 ```
 # Select poll configuration
-- ./poll_single.html:/app/poll.html:ro
-# - ./poll_double_sf.html:/app/poll.html:ro
+# - ./poll_single.html:/app/poll.html:ro
+- ./poll_double_sf.html:/app/poll.html:ro
 ```
 
 ```bash
