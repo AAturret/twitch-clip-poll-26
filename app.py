@@ -30,8 +30,6 @@ from urllib.parse import urlparse
 
 TOKEN_CHARS = string.ascii_letters + string.digits
 CLIP_SLUG_RE = re.compile(r"(?:/clip/|clips\.twitch\.tv/)([A-Za-z0-9_-]+)")
-POLL_MODE_RE = re.compile(r'<meta\s+name="poll-mode"\s+content="([a-z0-9_]+)"', re.IGNORECASE)
-
 # Tiers that allow up to 2 clips in double mode (A through F)
 DOUBLE_TIERS = {"A", "B", "C", "D", "E", "F"}
 
@@ -43,6 +41,9 @@ class Config:
         self.clips_csv = Path(os.environ.get("CLIPS_CSV", "/config/clips.csv"))
         self.tiers_file = Path(os.environ.get("TIERS_FILE", "/config/tiers.json"))
         self.poll_html = Path(os.environ.get("POLL_HTML", "/app/poll.html"))
+        self.poll_mode = os.environ.get("POLL_MODE", "single")
+        if self.poll_mode not in ("single", "double_af"):
+            raise ValueError("POLL_MODE must be single or double_af.")
         self.data_dir = Path(os.environ.get("DATA_DIR", "/data"))
         self.items_per_round = int(os.environ.get("ITEMS_PER_ROUND", "7"))
         self.session_ttl_seconds = int(os.environ.get("SESSION_TTL_SECONDS", "1800"))
@@ -62,16 +63,6 @@ def extract_clip_slug(url: str, fallback_id: str) -> str:
     if fallback_id and re.fullmatch(r"[A-Za-z0-9_-]{8,}", fallback_id):
         return fallback_id
     return ""
-
-
-def detect_poll_mode(html_path: Path) -> str:
-    """Read poll mode ('single' or 'double') from the mounted HTML file."""
-    with html_path.open(encoding="utf-8") as page:
-        head = page.read(2048)
-    match = POLL_MODE_RE.search(head)
-    if match and match.group(1).lower() in ("double", "double_af", "double_sf"):
-        return "double_af"
-    return "single"
 
 
 def load_tiers(path: Path) -> list[dict[str, Any]]:
@@ -175,7 +166,7 @@ class PollStore:
 
     def get_mode_and_tiers(self) -> tuple[str, list[dict[str, Any]]]:
         """Return active poll mode and tiers enriched with max_clips capacity."""
-        mode = detect_poll_mode(self.cfg.poll_html)
+        mode = self.cfg.poll_mode
         enriched: list[dict[str, Any]] = []
         for tier in self.base_tiers:
             max_clips = 2 if (mode == "double_af" and tier["code"] in DOUBLE_TIERS) else 1
@@ -288,7 +279,7 @@ class PollStore:
                 return {"finished": True}
 
             pending = conn.execute(
-                "SELECT token, clip_ids_json FROM sessions WHERE voter_id=? AND status='pending' "
+                "SELECT token, clip_ids_json, created_at FROM sessions WHERE voter_id=? AND status='pending' "
                 "ORDER BY created_at DESC LIMIT 1", (voter_id,)
             ).fetchone()
             if pending:
@@ -297,6 +288,7 @@ class PollStore:
                     cid in self.clips_by_id and cid not in already_rated for cid in ids
                 ):
                     return {
+                        "expires_at": pending["created_at"] + self.cfg.session_ttl_seconds,
                         "token": pending["token"], "mode": mode, "tiers": tiers,
                         "clips": [self.clips_by_id[cid] for cid in ids],
                     }
@@ -329,6 +321,7 @@ class PollStore:
             self._add_exposure(conn, Counter(c["id"] for c in selected))
 
             return {
+                "expires_at": now + self.cfg.session_ttl_seconds,
                 "token": token,
                 "mode": mode,
                 "clips": selected,
@@ -338,7 +331,7 @@ class PollStore:
     def submit_vote(self, voter_id: str, token: str, assignments: dict[str, str]) -> dict[str, Any]:
         """Validate tier capacity rules and store votes atomically."""
         if not isinstance(token, str) or not token or not isinstance(assignments, dict):
-            raise ValueError("Invalid submission payload.")
+            raise ValueError("Nieprawidłowe dane głosu.")
 
         _, tiers = self.get_mode_and_tiers()
         max_by_tier = {t["code"]: t["max_clips"] for t in tiers}
@@ -353,30 +346,30 @@ class PollStore:
             if row["created_at"] <= time.time() - self.cfg.session_ttl_seconds:
                 raise ValueError("Runda wygasła. Odśwież stronę, aby rozpocząć nową.")
             if row["status"] != "pending":
-                raise ValueError("This round has already been submitted.")
+                raise ValueError("Głos w tej rundzie został już zapisany.")
 
             expected_ids = json.loads(row["clip_ids_json"])
             if set(assignments.keys()) != set(expected_ids):
-                raise ValueError(f"You must assign all {len(expected_ids)} clips before saving.")
+                raise ValueError("Przypisz wszystkie klipy przed zapisaniem głosu.")
 
             seen = conn.execute("SELECT clip_id FROM votes WHERE voter_id=?", (voter_id,))
             if any(r[0] in assignments for r in seen):
                 raise ValueError("Klip został już oceniony. Odśwież stronę.")
             if not all(cid in self.clips_by_id and isinstance(assignments[cid], str)
                        for cid in expected_ids):
-                raise ValueError("Invalid clip or tier.")
+                raise ValueError("Nieprawidłowy klip lub tier.")
 
             tier_counts: Counter[str] = Counter()
             for clip_id in expected_ids:
                 tier_code = str(assignments[clip_id]).strip()
                 if tier_code not in max_by_tier:
-                    raise ValueError(f"Unknown tier code: {tier_code!r}")
+                    raise ValueError("Nieznany tier.")
                 tier_counts[tier_code] += 1
 
             for tier_code, count in tier_counts.items():
                 limit = max_by_tier[tier_code]
                 if count > limit:
-                    raise ValueError(f"Tier {tier_code} accepts at most {limit} clip(s).")
+                    raise ValueError(f"Przekroczono limit klipów w tierze {tier_code} (maks. {limit}).")
 
             now = time.time()
             vote_rows = []
@@ -648,6 +641,8 @@ def render_stats_html(data: dict[str, Any]) -> bytes:
 
 
 def make_handler(store: PollStore) -> type[BaseHTTPRequestHandler]:
+    drafts = Path(__file__).with_name("drafts.js")
+
     # Count direct peers only. Forwarded headers are not trusted.
     starts = Counter()
     window = int(time.monotonic() // 60)
@@ -732,9 +727,15 @@ def make_handler(store: PollStore) -> type[BaseHTTPRequestHandler]:
             if path == "/health":
                 try:
                     mode, tiers = store.get_mode_and_tiers()
+                    for asset in (store.cfg.poll_html, drafts):
+                        with asset.open("rb") as stream:
+                            if not stream.read(1):
+                                raise ValueError("Empty asset")
                     with store._connect() as conn:
                         conn.execute("BEGIN IMMEDIATE")
                         conn.execute("SELECT 1 FROM votes LIMIT 1")
+                        conn.execute("SELECT 1 FROM exposure LIMIT 1")
+                        conn.execute("SELECT 1 FROM sessions LIMIT 1")
                         conn.execute("UPDATE counters SET value=value WHERE 0")
                 except (sqlite3.Error, OSError, ValueError):
                     self._send_json(503, {"status": "unavailable"})
@@ -743,6 +744,10 @@ def make_handler(store: PollStore) -> type[BaseHTTPRequestHandler]:
                     HTTPStatus.OK,
                     {"status": "ok", "mode": mode, "pool_size": len(store.clips), "tiers": len(tiers)},
                 )
+                return
+
+            if path == "/drafts.js":
+                self._send(HTTPStatus.OK, drafts.read_bytes(), "text/javascript; charset=utf-8")
                 return
 
             if path == "/":
@@ -801,7 +806,7 @@ def make_handler(store: PollStore) -> type[BaseHTTPRequestHandler]:
 
         def do_POST(self) -> None:
             if self.headers.get("Sec-Fetch-Site") == "cross-site":
-                self._send_json(403, {"error": "Cross-site request denied."})
+                self._send_json(403, {"error": "Żądanie z innej strony zostało odrzucone."})
                 return
             path = urlparse(self.path).path
 
@@ -813,6 +818,7 @@ def make_handler(store: PollStore) -> type[BaseHTTPRequestHandler]:
                 voter_id, is_new = self._get_or_create_voter_id()
                 try:
                     session = store.allocate_session(voter_id)
+                    session["server_time"] = time.time()
                 except ValueError as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                     return
@@ -826,21 +832,24 @@ def make_handler(store: PollStore) -> type[BaseHTTPRequestHandler]:
 
             if path == "/api/submit":
                 try:
-                    length = int(self.headers.get("Content-Length", "0"))
+                    size = self.headers.get("Content-Length", "")
+                    if not re.fullmatch(r"[0-9]{1,6}", size):
+                        raise ValueError("Nieprawidłowy rozmiar żądania.")
+                    length = int(size)
                     if not 0 < length <= 200_000:
-                        raise ValueError("Invalid request size.")
+                        raise ValueError("Nieprawidłowy rozmiar żądania.")
                     raw = self.rfile.read(length).decode("utf-8")
                     body = json.loads(raw)
                     if not isinstance(body, dict):
-                        raise ValueError("Expected a JSON object.")
+                        raise ValueError("Nieprawidłowy format danych.")
                     voter_id, _ = self._get_or_create_voter_id()
                     result = store.submit_vote(
                         voter_id=voter_id,
                         token=body.get("token") or "",
                         assignments=body.get("assignments") or {},
                     )
-                except RecursionError:
-                    self._send_json(400, {"error": "Invalid JSON."})
+                except (RecursionError, json.JSONDecodeError, UnicodeError):
+                    self._send_json(400, {"error": "Nieprawidłowy format JSON."})
                     return
                 except ValueError as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})

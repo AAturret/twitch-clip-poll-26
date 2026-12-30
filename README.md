@@ -26,17 +26,24 @@ Skrypt zapisuje `clips.csv` i `clips.txt`. Użyj `--out-name`, aby zachować pop
 
 ## Zasady głosowania
 
-W `docker-compose.yml` wybierz jeden plik montowany jako `/app/poll.html`.
+Oba tryby korzystają z `poll.html`. Ustaw `POLL_MODE` w `.env` i ponownie uruchom
+`docker compose up -d --build`. Przy aktualizacji własnej konfiguracji usuń stare
+montowanie pliku HTML i przekaż zmienną `POLL_MODE` do kontenera.
 
-- `poll_double_sf.html` (domyślnie w Compose) pozwala na dwa klipy w tierach A–F
+- `double_af` (domyślnie w Compose) pozwala na dwa klipy w tierach A–F
   i jeden w każdym z pozostałych.
-- `poll_single.html` (domyślnie w obrazie) pozwala na jeden klip w każdym tierze.
+- `single` (domyślnie w obrazie) pozwala na jeden klip w każdym tierze.
 
 `ITEMS_PER_ROUND` określa maksymalną liczbę klipów w rundzie (domyślnie 7).
 Ostatnia runda może być krótsza. Przeglądarka musi akceptować cookies.
-Ponowne rozpoczęcie aktywnej rundy zwraca ten sam zestaw klipów, bez zapisania
-rozmieszczenia na ekranie. Po `SESSION_TTL_SECONDS` (domyślnie 1800 s) serwer
-odrzuci głos. Odśwież wtedy stronę i rozpocznij nową rundę.
+Przeciągnij klip lub wybierz jego tytuł albo przycisk „Oceń klip”.
+W oknie wyboru tieru możesz używać klawiszy Tab, Enter i Esc.
+
+Po odświeżeniu tej samej karty przeglądarka odtwarza układ klipów z
+`sessionStorage`, o ile pamięć jest dostępna. Układ znika po zapisaniu głosu
+lub wygaśnięciu rundy. Odświeżenie nie resetuje czasu. Na minutę przed końcem
+pojawi się ostrzeżenie. Po upływie `SESSION_TTL_SECONDS` (domyślnie 1800 s)
+serwer odrzuci głos. Wybierz wtedy „Nowa runda”.
 Usunięcie cookies lub zmiana przeglądarki pozwala głosować ponownie.
 
 ## Udostępnianie i aktualizacja
@@ -60,3 +67,11 @@ Usunięcie cookies lub zmiana przeglądarki pozwala głosować ponownie.
 
 Uruchom `python3 -m unittest -v` w katalogu projektu (Python 3.12).
 Testy korzystają z tymczasowych baz oraz lokalnych portów i nie wymagają konta Twitch.
+
+Testy zapisywania układu i zegara uruchom poleceniem `node --test test_drafts.js`
+(Node.js 22). Node.js nie jest potrzebny do uruchomienia ankiety.
+
+Polecenie `python3 benchmark.py --rounds 500 --workers 8` symuluje równoczesne
+losowanie zestawów i zapis głosów w tymczasowej bazie. Sprawdza liczbę głosów
+i równomierność przydziału klipów. Mierzy czas operacji aplikacji i SQLite,
+bez połączeń HTTP.

@@ -18,14 +18,11 @@ services:
       STARTS_PER_MINUTE: "${STARTS_PER_MINUTE:-120}"
       CLIPS_CSV: /config/clips.csv
       TIERS_FILE: /config/tiers.json
-      POLL_HTML: /app/poll.html
+      POLL_MODE: "${POLL_MODE:-double_af}"
     volumes:
       - poll_data:/data
       - ./clips.csv:/config/clips.csv:ro
       - ./tiers.json:/config/tiers.json:ro
-      # Select poll configuration
-      # - ./poll_single.html:/app/poll.html:ro
-      - ./poll_double_sf.html:/app/poll.html:ro
 
 volumes:
   poll_data:

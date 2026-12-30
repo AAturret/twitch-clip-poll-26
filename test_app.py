@@ -22,7 +22,7 @@ class PollTests(unittest.TestCase):
         with patch.dict("os.environ", {}, clear=True):
             cfg = app.Config()
         cfg.data_dir = Path(tmp.name)
-        cfg.poll_html = Path("poll_single.html")
+        cfg.poll_html = Path("poll.html")
         cfg.tiers_file = Path("tiers.json")
         cfg.clips_csv = cfg.data_dir / "clips.csv"
         cfg.clips_csv.write_text("url,title\n" + "".join(
@@ -72,7 +72,7 @@ class PollTests(unittest.TestCase):
         votes.update(dict.fromkeys(list(votes)[:2], "F"))
         with self.assertRaises(ValueError):
             self.store.submit_vote("v", session["token"], votes)
-        self.cfg.poll_html = Path("poll_double_sf.html")
+        self.cfg.poll_mode = "double_af"
         self.assertEqual(self.store.submit_vote("v", session["token"], votes)["saved"], 7)
 
     def test_concurrent_starts_and_legacy_overlap(self):
@@ -114,6 +114,8 @@ class PollTests(unittest.TestCase):
     def test_admin_and_health(self):
         self.start_server()
         self.assertEqual(self.request("/health")[0], 200)
+        for path in ("/", "/drafts.js"):
+            self.assertEqual(self.request(path)[0], 200)
         for path in ("/stats", "/export/ranking.csv", "/export/votes.csv"):
             self.cfg.admin_password = ""
             self.assertEqual(self.request(path)[0], 403)
@@ -138,6 +140,8 @@ class PollTests(unittest.TestCase):
         self.assertEqual(self.request("/api/start", "")[0], 429)
         cookie = headers["Set-Cookie"].split(";")[0]
         session = json.loads(data)
+        self.assertLess(session["server_time"], session["expires_at"])
+        self.assertLessEqual(session["expires_at"] - session["server_time"], self.cfg.session_ttl_seconds)
         body = json.dumps(dict(token=session["token"], assignments=assignments(session)))
         for invalid in ("[]", "null", body):
             self.assertEqual(self.request("/api/submit", invalid)[0], 400)

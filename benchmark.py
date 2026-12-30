@@ -46,7 +46,7 @@ if __name__ == "__main__":
         root = Path(__file__).resolve().parent
         cfg = app.Config()
         cfg.data_dir = Path(tmp)
-        cfg.poll_html = root / "poll_single.html"
+        cfg.poll_html = root / "poll.html"
         cfg.poll_mode = "double_af"
         cfg.clips_csv = root / "clips.csv"
         cfg.tiers_file = root / "tiers.json"

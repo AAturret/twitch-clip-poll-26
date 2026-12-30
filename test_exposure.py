@@ -16,7 +16,7 @@ class ExposureTests(unittest.TestCase):
         with patch.dict("os.environ", {}, clear=True):
             self.cfg = app.Config()
         self.cfg.data_dir = Path(tmp.name)
-        self.cfg.poll_html = Path("poll_single.html")
+        self.cfg.poll_html = Path("poll.html")
         self.cfg.poll_mode = "single"
         self.cfg.tiers_file = Path("tiers.json")
         self.cfg.clips_csv = self.cfg.data_dir / "clips.csv"
