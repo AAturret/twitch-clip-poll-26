@@ -35,7 +35,12 @@ montowanie pliku HTML i przekaż zmienną `POLL_MODE` do kontenera.
 - `single` (domyślnie w obrazie) pozwala na jeden klip w każdym tierze.
 
 `ITEMS_PER_ROUND` określa maksymalną liczbę klipów w rundzie (domyślnie 7).
-Ostatnia runda może być krótsza. Przeglądarka musi akceptować cookies.
+Domyślnie każdy klip można ocenić raz w danej przeglądarce, a ostatnia runda
+może być krótsza. Aby zachować ciągłe głosowanie, ustaw `ALLOW_REPEATS=1`
+w `.env`. W tym trybie algorytm preferuje klipy o liczbie wyświetleń w rundach
+nie większej niż minimum plus `MAX_WEIGHT_TOLERANCE` (domyślnie 2), następnie
+te najrzadziej oceniane przez daną osobę. W jednej rundzie klipy się nie powtarzają.
+ Przeglądarka musi akceptować cookies.
 Przeciągnij klip lub wybierz jego tytuł albo przycisk „Oceń klip”.
 W oknie wyboru tieru możesz używać klawiszy Tab, Enter i Esc.
 

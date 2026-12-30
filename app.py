@@ -46,6 +46,8 @@ class Config:
             raise ValueError("POLL_MODE must be single or double_af.")
         self.data_dir = Path(os.environ.get("DATA_DIR", "/data"))
         self.items_per_round = int(os.environ.get("ITEMS_PER_ROUND", "7"))
+        self.allow_repeats = os.environ.get("ALLOW_REPEATS", "0") == "1"
+        self.max_weight_tolerance = int(os.environ.get("MAX_WEIGHT_TOLERANCE", "2"))
         self.session_ttl_seconds = int(os.environ.get("SESSION_TTL_SECONDS", "1800"))
         self.poll_title = os.environ.get("POLL_TITLE", "Clips 2026 - Ranked Tier List")
         self.starts_per_minute = int(os.environ.get("STARTS_PER_MINUTE", "120"))
@@ -269,12 +271,14 @@ class PollStore:
         with self.lock, self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             self._expire_sessions(conn)
-            seen_rows = conn.execute(
-                "SELECT DISTINCT clip_id FROM votes WHERE voter_id = ?", (voter_id,)
+            voter_rows = conn.execute(
+                "SELECT clip_id, COUNT(*) AS cnt FROM votes WHERE voter_id = ? GROUP BY clip_id",
+                (voter_id,),
             ).fetchall()
-            already_rated = {r["clip_id"] for r in seen_rows}
+            voter_counts: Counter[str] = Counter({r["clip_id"]: int(r["cnt"]) for r in voter_rows})
 
-            eligible = [c for c in self.clips if c["id"] not in already_rated]
+            eligible = [c for c in self.clips if self.cfg.allow_repeats or c["id"] not in voter_counts]
+            eligible_ids = {c["id"] for c in eligible}
             if not eligible:
                 return {"finished": True}
 
@@ -285,7 +289,7 @@ class PollStore:
             if pending:
                 ids = json.loads(pending["clip_ids_json"])
                 if len(ids) == min(k, len(eligible)) and all(
-                    cid in self.clips_by_id and cid not in already_rated for cid in ids
+                    cid in eligible_ids for cid in ids
                 ):
                     return {
                         "expires_at": pending["created_at"] + self.cfg.session_ttl_seconds,
@@ -293,16 +297,25 @@ class PollStore:
                         "clips": [self.clips_by_id[cid] for cid in ids],
                     }
 
-            exposure = self._exposure(conn)
-            # Group by lowest effective exposure (completed + active) and shuffle ties
-            buckets: dict[int, list[dict[str, str]]] = defaultdict(list)
+            weights = self._exposure(conn)
+            min_weight = min(weights[c["id"]] for c in eligible)
+            max_allowed = min_weight + max(0, self.cfg.max_weight_tolerance)
+
+            # Priority:
+            # 1) Within global balance tolerance (weight <= min_weight + tolerance)
+            # 2) Fewest prior ratings by this voter (unseen clips first)
+            # 3) Lowest global exposure weight (Adaptive Least-Filled)
+            buckets: dict[tuple[int, int, int], list[dict[str, str]]] = defaultdict(list)
             for clip in eligible:
-                weight = exposure[clip["id"]]
-                buckets[weight].append(clip)
+                cid = clip["id"]
+                w = weights[cid]
+                vc = voter_counts[cid]
+                over_tol = 0 if w <= max_allowed else 1
+                buckets[(over_tol, vc, w)].append(clip)
 
             selected: list[dict[str, str]] = []
-            for weight in sorted(buckets.keys()):
-                group = buckets[weight]
+            for key in sorted(buckets.keys()):
+                group = buckets[key]
                 random.shuffle(group)
                 need = k - len(selected)
                 selected.extend(group[:need])
@@ -352,7 +365,10 @@ class PollStore:
             if set(assignments.keys()) != set(expected_ids):
                 raise ValueError("Przypisz wszystkie klipy przed zapisaniem głosu.")
 
-            seen = conn.execute("SELECT clip_id FROM votes WHERE voter_id=?", (voter_id,))
+            seen = conn.execute(
+                "SELECT clip_id FROM votes WHERE voter_id=? AND created_at>=?",
+                (voter_id, row["created_at"] if self.cfg.allow_repeats else 0),
+            )
             if any(r[0] in assignments for r in seen):
                 raise ValueError("Klip został już oceniony. Odśwież stronę.")
             if not all(cid in self.clips_by_id and isinstance(assignments[cid], str)

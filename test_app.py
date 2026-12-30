@@ -56,6 +56,18 @@ class PollTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             app.PollStore(self.cfg)
 
+    def test_continuous_rounds(self):
+        self.cfg.allow_repeats = True
+        first = self.store.allocate_session("v")
+        self.store.submit_vote("v", first["token"], assignments(first))
+        second = self.store.allocate_session("v")
+        self.assertEqual(len(assignments(second)), 7)
+        self.assertEqual(len(assignments(first).keys() | assignments(second).keys()), 9)
+        self.assertEqual(second, self.store.allocate_session("v"))
+        self.store.submit_vote("v", second["token"], assignments(second))
+        with self.assertRaises(ValueError):
+            self.store.submit_vote("v", second["token"], assignments(second))
+
     def test_expiry(self):
         first = self.store.allocate_session("v")
         with self.store._connect() as db:
