@@ -7,6 +7,8 @@ services:
       - "8000:8000"
     environment:
       POLL_TITLE: "Najlepsze Klipy Avalkiza 2026"
+      ADMIN_USER: admin
+      ADMIN_PASSWORD: "admin"
       ITEMS_PER_ROUND: 7
       SESSION_TTL_SECONDS: 1800
       CLIPS_CSV: /config/clips.csv
@@ -17,8 +19,8 @@ services:
       - ./clips.csv:/config/clips.csv:ro
       - ./tiers.json:/config/tiers.json:ro
       # Select poll configuration
-      - ./poll_single.html:/app/poll.html:ro
-      # - ./poll_double_sf.html:/app/poll.html:ro
+      # - ./poll_single.html:/app/poll.html:ro
+      - ./poll_double_sf.html:/app/poll.html:ro
 
 volumes:
   poll_data:

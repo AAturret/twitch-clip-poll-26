@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import base64
 import csv
+import hmac
 import html
 import io
 import json
@@ -27,8 +29,8 @@ TOKEN_CHARS = string.ascii_letters + string.digits
 CLIP_SLUG_RE = re.compile(r"(?:/clip/|clips\.twitch\.tv/)([A-Za-z0-9_-]+)")
 POLL_MODE_RE = re.compile(r'<meta\s+name="poll-mode"\s+content="([a-z0-9_]+)"', re.IGNORECASE)
 
-# Tiers that allow up to 2 clips in double_sf mode
-DOUBLE_SF_TIERS = {"S", "A", "B", "C", "D", "E", "F"}
+# Tiers that allow up to 2 clips in double mode (A through F)
+DOUBLE_TIERS = {"A", "B", "C", "D", "E", "F"}
 
 
 class Config:
@@ -42,6 +44,8 @@ class Config:
         self.items_per_round = int(os.environ.get("ITEMS_PER_ROUND", "7"))
         self.session_ttl_seconds = int(os.environ.get("SESSION_TTL_SECONDS", "1800"))
         self.poll_title = os.environ.get("POLL_TITLE", "Clips 2026 - Ranked Tier List")
+        self.admin_user = os.environ.get("ADMIN_USER", "admin")
+        self.admin_password = os.environ.get("ADMIN_PASSWORD", "")
 
 
 def extract_clip_slug(url: str, fallback_id: str) -> str:
@@ -55,13 +59,13 @@ def extract_clip_slug(url: str, fallback_id: str) -> str:
 
 
 def detect_poll_mode(html_path: Path) -> str:
-    """Read poll mode ('single' or 'double_sf') from the mounted HTML file."""
+    """Read poll mode ('single' or 'double') from the mounted HTML file."""
     if not html_path.is_file():
         return "single"
     head = html_path.read_text(encoding="utf-8", errors="replace")[:2048]
     match = POLL_MODE_RE.search(head)
-    if match and match.group(1).lower() == "double_sf":
-        return "double_sf"
+    if match and match.group(1).lower() in ("double", "double_af", "double_sf"):
+        return "double_af"
     return "single"
 
 
@@ -159,7 +163,7 @@ class PollStore:
         mode = detect_poll_mode(self.cfg.poll_html)
         enriched: list[dict[str, Any]] = []
         for tier in self.base_tiers:
-            max_clips = 2 if (mode == "double_sf" and tier["code"] in DOUBLE_SF_TIERS) else 1
+            max_clips = 2 if (mode == "double_af" and tier["code"] in DOUBLE_TIERS) else 1
             enriched.append({**tier, "max_clips": max_clips})
         return mode, enriched
 
@@ -475,7 +479,11 @@ def render_stats_html(data: dict[str, Any]) -> bytes:
     sess = data["sessions"]
     comp_spread = data["completed_max"] - data["completed_min"]
     eff_spread = data["effective_max"] - data["effective_min"]
-    mode_label = "Double S-F (max 2 in S..F, max 1 in others)" if data["mode"] == "double_sf" else "Single (max 1 per tier)"
+    mode_label = (
+        "Double A-F (max 2 in A..F, max 1 in others)"
+        if data["mode"] == "double_af"
+        else "Single (max 1 per tier)"
+    )
 
     def render_hist(hist: dict[int, int]) -> str:
         if not hist:
@@ -601,6 +609,31 @@ def make_handler(store: PollStore) -> type[BaseHTTPRequestHandler]:
             payload = json.dumps(data, ensure_ascii=False).encode("utf-8")
             self._send(status, payload, "application/json; charset=utf-8", extra_headers)
 
+        def _check_admin_auth(self) -> bool:
+            """Enforce HTTP Basic Auth on admin routes when ADMIN_PASSWORD is set."""
+            expected_pass = store.cfg.admin_password
+            if not expected_pass:
+                return True
+            expected_user = store.cfg.admin_user
+            auth_hdr = self.headers.get("Authorization", "")
+            if auth_hdr.startswith("Basic "):
+                try:
+                    decoded = base64.b64decode(auth_hdr[6:].strip()).decode("utf-8")
+                    user, password = decoded.split(":", 1)
+                    if hmac.compare_digest(user, expected_user) and hmac.compare_digest(
+                        password, expected_pass
+                    ):
+                        return True
+                except Exception:
+                    pass
+            self._send(
+                HTTPStatus.UNAUTHORIZED,
+                b"Unauthorized",
+                "text/plain; charset=utf-8",
+                {"WWW-Authenticate": 'Basic realm="Clip Poll Admin", charset="UTF-8"'},
+            )
+            return False
+
         def do_GET(self) -> None:
             path = urlparse(self.path).path
 
@@ -632,11 +665,15 @@ def make_handler(store: PollStore) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/stats":
+                if not self._check_admin_auth():
+                    return
                 data = store.get_dashboard_data()
                 self._send(HTTPStatus.OK, render_stats_html(data), "text/html; charset=utf-8")
                 return
 
             if path == "/export/ranking.csv":
+                if not self._check_admin_auth():
+                    return
                 content = store.export_ranking_csv().encode("utf-8")
                 self._send(
                     HTTPStatus.OK,
@@ -647,6 +684,8 @@ def make_handler(store: PollStore) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/export/votes.csv":
+                if not self._check_admin_auth():
+                    return
                 content = store.export_votes_csv().encode("utf-8")
                 self._send(
                     HTTPStatus.OK,
