@@ -287,14 +287,14 @@
   <section id="screen-start" class="center-screen">
     <h2 id="start-title">Najlepszy Klip 2026</h2>
     <p>
-      Wylosujemy dla Ciebie zestaw siedmiu klipów
+      Wylosujemy dla Ciebie zestaw klipów
       (każdy klip z całej puli jest oceniany zbliżoną liczbę razy).
     </p>
     <ul class="rules">
       <li>Obejrzyj każdy klip.</li>
-      <li>Przeciągnij (lub kliknij) każdy z <strong id="rule-k">7</strong> klipów na wybraną pozycję na liście rankingowej.</li>
+      <li>Przeciągnij (lub kliknij) każdy klip na wybraną pozycję na liście rankingowej.</li>
       <li>W każdym tierze może znaleźć się <strong>co najwyżej 1 klip</strong> (przeciągnięcie na zajęty tier zamienia klipy miejscami).</li>
-      <li>Wszystkie <strong id="rule-k2">7</strong> klipów musi zostać umieszczonych przed zapisaniem głosu.</li>
+      <li>Runda obejmuje maksymalnie <strong id="rule-k">7</strong> klipów. Przed zapisem przypisz wszystkie klipy.</li>
       <li>Dla każdej ankiety zestaw klipów jest losowany — możesz wypełnić ankietę parę razy.</li>
     </ul>
     <div id="start-error" class="error-box hidden"></div>
@@ -347,7 +347,7 @@
     </table>
     <div style="display:flex; gap:10px; margin-top:18px;">
       <button id="btn-another" class="btn-primary" style="flex:1;" type="button">
-        Oceń kolejne <span id="btn-another-k">7</span> klipów
+        Oceń kolejne klipy
       </button>
     </div>
   </section>
@@ -627,8 +627,7 @@
         document.title = data.title;
         $("app-title").textContent = data.title;
         $("rule-k").textContent = data.items_per_round;
-        $("rule-k2").textContent = data.items_per_round;
-        $("btn-another-k").textContent = data.items_per_round;
+        $("start-title").textContent = data.title;
       } catch (err) {
         console.error(err);
       }
@@ -644,6 +643,14 @@
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || "Nie udało się rozpocząć rundy.");
 
+        if (data.finished) {
+          $("screen-done").classList.add("hidden");
+          $("start-title").textContent = "Wszystkie klipy ocenione. Dziękujemy!";
+          $("btn-start").classList.add("hidden");
+          $("screen-start").querySelectorAll("p, ul").forEach(el => el.hidden = true);
+          $("screen-start").classList.remove("hidden");
+          return;
+        }
         state.token = data.token;
         state.clips = data.clips;
         state.tiers = data.tiers;

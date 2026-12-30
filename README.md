@@ -1,25 +1,62 @@
 # twitch-clip-poll-26
 
-## Fetch clips
+## Uruchomienie
 
-- `fetch_clips.py` - pobiera linki do klipów za rok 2026 (od `2026-01-01 00:00:00` do `2026-12-31 08:00:00`).
-```
-python fetch_clips.py <channel url> --client-id <CLIENT_ID> --client-secret <CLIENT_SECRET>
-```
+1. Skopiuj `.env.example` do `.env` i ustaw unikalne, losowe hasło `ADMIN_PASSWORD`.
+   Jeśli masz już plik `.env`, dopisz do niego hasło.
+2. Przygotuj `clips.csv` i `tiers.json` lub skorzystaj z plików w repozytorium.
+3. Uruchom `docker compose up -d --build` i otwórz http://localhost:8000.
 
-## Poll configuration
+Compose wymaga hasła. Przy uruchomieniu bez Compose brak hasła blokuje
+`/stats`, `/export/ranking.csv` i `/export/votes.csv` (HTTP 403).
+Domyślny login to `admin`. Możesz go zmienić w `ADMIN_USER` w Compose.
+Surowy eksport zawiera identyfikatory przeglądarek i rund. Nie publikuj go.
 
-- `poll_single.html` - w każdej kategorii może być max jeden klip.
-- `poll_double_sf.html` - w kategoriach od A do F po dwa klipy w kategorii, reszta (SS, S, FF) po jednym.
-- `ADMIN_USER` / `ADMIN_PASSWORD` w `docker-compose.yml` - za hasłem `/stats`, `/export/ranking.csv` i `/export/votes.csv`.
+## Pobieranie klipów
 
-- `docker-compose.yml` 
-```
-# Select poll configuration
-# - ./poll_single.html:/app/poll.html:ro
-- ./poll_double_sf.html:/app/poll.html:ro
-```
+Dane aplikacji Twitch (`TWITCH_CLIENT_ID` i `TWITCH_CLIENT_SECRET`) wpisz do
+`.env` tylko wtedy, gdy chcesz pobrać klipy. Serwer ankiety ich nie potrzebuje.
 
 ```bash
-docker compose up -d --build
+python3 fetch_clips.py https://www.twitch.tv/NAZWA_KANALU
 ```
+
+Domyślny zakres to 1 stycznia 2026, godz. 00:00 – 31 grudnia 2026, godz. 08:00 (CET).
+Skrypt zapisuje `clips.csv` i `clips.txt`. Użyj `--out-name`, aby zachować poprzednie pliki.
+
+## Zasady głosowania
+
+W `docker-compose.yml` wybierz jeden plik montowany jako `/app/poll.html`.
+
+- `poll_double_sf.html` (domyślnie w Compose) pozwala na dwa klipy w tierach A–F
+  i jeden w każdym z pozostałych.
+- `poll_single.html` (domyślnie w obrazie) pozwala na jeden klip w każdym tierze.
+
+`ITEMS_PER_ROUND` określa maksymalną liczbę klipów w rundzie (domyślnie 7).
+Ostatnia runda może być krótsza. Przeglądarka musi akceptować cookies.
+Ponowne rozpoczęcie aktywnej rundy zwraca ten sam zestaw klipów, bez zapisania
+rozmieszczenia na ekranie. Po `SESSION_TTL_SECONDS` (domyślnie 1800 s) serwer
+odrzuci głos. Odśwież wtedy stronę i rozpocznij nową rundę.
+Usunięcie cookies lub zmiana przeglądarki pozwala głosować ponownie.
+
+## Udostępnianie i aktualizacja
+
+- Przy publicznym dostępie używaj HTTPS i reverse proxy. Ogranicz dostęp do portu
+  aplikacji, panelu i eksportów. Ustaw limity ruchu na proxy.
+- `STARTS_PER_MINUTE` w `.env` ogranicza liczbę żądań `/api/start` na adres IP
+  bezpośredniego klienta w minutowym oknie (domyślnie 120 na proces).
+  Za proxy wszyscy mogą dzielić jeden limit. Jeśli proxy ogranicza ruch każdego
+  klienta, możesz ustawić `STARTS_PER_MINUTE=0`. Serwer ignoruje nagłówki
+  przekazujące adres klienta.
+- Wolumen `poll_data` przechowuje bazę SQLite. Przed aktualizacją zatrzymaj
+  aplikację i wykonaj kopię całego katalogu `/data`. Zachowaj konfigurację
+  i pulę klipów przez czas trwania ankiety. Nową ankietę zacznij z pustą bazą.
+- Po aktualizacji wygasłe, niezakończone rundy są usuwane przy rozpoczęciu
+  rundy lub odczycie rankingu. Ich liczba pozostaje w statystykach.
+  Zapisane wcześniej głosy pozostają bez zmian.
+- `GET /health` sprawdza plik ankiety, pojemność tierów i dostęp do bazy.
+
+## Testy
+
+Uruchom `python3 -m unittest -v` w katalogu projektu (Python 3.12).
+Testy korzystają z tymczasowych baz oraz lokalnych portów i nie wymagają konta Twitch.
