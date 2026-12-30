@@ -194,6 +194,7 @@ class PollStore:
 
     def _init_db(self) -> None:
         with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS sessions (
@@ -228,19 +229,47 @@ class PollStore:
             conn.execute("CREATE TABLE IF NOT EXISTS counters (name TEXT PRIMARY KEY, value INTEGER)")
             conn.execute("INSERT OR IGNORE INTO counters VALUES ('expired', 0)")
 
+            # Rebuild derived counts on startup, including databases from older versions.
+            # A pending clip counts once; submitting replaces it with one vote, so only
+            # allocation and expiry change its effective exposure.
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS exposure (clip_id TEXT PRIMARY KEY, n INTEGER NOT NULL)"
+            )
+            conn.execute("DELETE FROM exposure")
+            conn.execute("INSERT INTO exposure SELECT clip_id, COUNT(*) FROM votes GROUP BY clip_id")
+            pending = Counter()
+            for row in conn.execute("SELECT clip_ids_json FROM sessions WHERE status='pending'"):
+                pending.update(json.loads(row[0]))
+            self._add_exposure(conn, pending)
+
+    @staticmethod
+    def _add_exposure(conn: sqlite3.Connection, counts: Counter[str]) -> None:
+        conn.executemany(
+            "INSERT INTO exposure(clip_id, n) VALUES (?, ?) "
+            "ON CONFLICT(clip_id) DO UPDATE SET n=n+excluded.n",
+            counts.items(),
+        )
+
     def _expire_sessions(self, conn: sqlite3.Connection) -> None:
         cutoff = time.time() - self.cfg.session_ttl_seconds
-        removed = conn.execute(
-            "DELETE FROM sessions WHERE status='pending' AND created_at <= ?", (cutoff,)
-        ).rowcount
-        if removed:
+        expired = Counter()
+        for row in conn.execute(
+            "SELECT clip_ids_json FROM sessions WHERE status='pending' AND created_at <= ?",
+            (cutoff,),
+        ):
+            expired.update(json.loads(row[0]))
+        if expired:
+            removed = conn.execute(
+                "DELETE FROM sessions WHERE status='pending' AND created_at <= ?", (cutoff,)
+            ).rowcount
+            conn.executemany(
+                "UPDATE exposure SET n=n-? WHERE clip_id=?",
+                ((n, cid) for cid, n in expired.items()),
+            )
             conn.execute("UPDATE counters SET value=value+? WHERE name='expired'", (removed,))
 
     def _exposure(self, conn: sqlite3.Connection) -> Counter[str]:
-        counts = Counter(dict(conn.execute("SELECT clip_id, COUNT(*) FROM votes GROUP BY clip_id")))
-        for row in conn.execute("SELECT clip_ids_json FROM sessions WHERE status='pending'"):
-            counts.update(json.loads(row[0]))
-        return counts
+        return Counter(dict(conn.execute("SELECT clip_id, n FROM exposure")))
 
     def allocate_session(self, voter_id: str) -> dict[str, Any]:
         """Resume a pending round or select the least exposed unrated clips."""
@@ -297,6 +326,7 @@ class PollStore:
                 "VALUES (?, ?, ?, ?, 'pending')",
                 (token, voter_id, json.dumps([c["id"] for c in selected]), now),
             )
+            self._add_exposure(conn, Counter(c["id"] for c in selected))
 
             return {
                 "token": token,
@@ -370,6 +400,7 @@ class PollStore:
         """Compute leaderboard and Adaptive Least-Filled exposure balance stats."""
         mode, tiers = self.get_mode_and_tiers()
         with self.lock, self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
             self._expire_sessions(conn)
             active_counts = Counter()
             active = 0
