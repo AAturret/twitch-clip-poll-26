@@ -3,8 +3,6 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <!-- Backend reads poll-mode to allow max 2 clips in tiers A..F and max 1 in others -->
-  <meta name="poll-mode" content="double_af">
   <title>Ankieta Najlepszych Klipów 2026 Avalkiza</title>
   <style>
     :root {
@@ -14,7 +12,7 @@
       --border: #2a3558;
       --text: #e2e8f0;
       --muted: #94a3b8;
-      --accent: #9146ff;
+      --accent: #8238ed;
       --accent-hover: #772ce8;
       --ok: #22c55e;
       --danger: #ef4444;
@@ -41,7 +39,7 @@
       gap: 14px;
       flex-wrap: wrap;
     }
-    .brand { display: flex; align-items: center; gap: 12px; }
+    .brand { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
     .brand h1 { margin: 0; font-size: 1.15rem; font-weight: 700; }
     .pill {
       background: var(--panel-2);
@@ -116,7 +114,7 @@
       align-items: start;
     }
     @media (max-width: 1024px) {
-      .workspace { grid-template-columns: 1fr; }
+      .workspace { grid-template-columns: minmax(0, 1fr); }
       .left-col { position: static !important; }
     }
     .left-col {
@@ -208,7 +206,6 @@
     .clip-card:active { cursor: grabbing; }
     .clip-card.dragging { opacity: 0.45; }
     .clip-card.playing { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(145, 70, 255, 0.25); }
-    .clip-card.selected { border-color: #38bdf8; box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.35); }
     .drag-grip { color: #64748b; font-size: 1rem; letter-spacing: -2px; flex-shrink: 0; }
     .clip-num {
       background: #0f172a;
@@ -219,8 +216,10 @@
       padding: 3px 6px;
       flex-shrink: 0;
     }
-    .clip-body { min-width: 0; flex: 1; }
-    .clip-title { font-size: 0.88rem; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .clip-body { min-width: 0; flex: 1; background: transparent; padding: 0; text-align: left; color: inherit; }
+    .clip-body:hover .clip-title { text-decoration: underline; }
+    .clip-title, .clip-sub { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .clip-title { font-size: 0.88rem; font-weight: 600; }
     .clip-sub { font-size: 0.75rem; color: var(--muted); }
     .clip-btns { display: flex; gap: 5px; flex-shrink: 0; }
     .icon-btn {
@@ -247,8 +246,6 @@
       transition: border-color 0.15s, box-shadow 0.15s;
     }
     .tier-row.drag-over { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(145, 70, 255, 0.35); }
-    .tier-row.selectable { cursor: pointer; }
-    .tier-row.selectable:hover { border-color: #38bdf8; }
     .tier-badge {
       display: flex;
       flex-direction: column;
@@ -258,17 +255,18 @@
       font-weight: 800;
       text-align: center;
     }
-    .tier-badge.dark-text { color: #0b1020; }
-    .tier-badge.light-text { color: #f8fafc; }
+    .tier-badge.dark-text { color: #000; }
+    .tier-badge.light-text { color: #fff; }
     .tier-label { font-size: 1rem; line-height: 1.1; }
-    .tier-pts { font-size: 0.72rem; font-weight: 700; opacity: 0.9; margin-top: 2px; }
+    .tier-pts { font-size: 0.72rem; font-weight: 700; margin-top: 2px; }
     .tier-cap {
       font-size: 0.66rem;
       font-weight: 700;
       margin-top: 3px;
       padding: 1px 6px;
       border-radius: 999px;
-      background: rgba(0, 0, 0, 0.22);
+      background: #10182e;
+      color: #fff;
     }
     .tier-slot {
       padding: 5px 7px;
@@ -279,9 +277,9 @@
       min-width: 0;
     }
     .tier-slot .clip-card { width: 100%; padding: 6px 8px; gap: 7px; }
-    .slot-empty { color: #475569; font-size: 0.8rem; padding: 3px 6px; pointer-events: none; }
+    .slot-empty { color: var(--muted); font-size: 0.8rem; padding: 3px 6px; pointer-events: none; }
     .slot-extra {
-      color: #64748b;
+      color: var(--muted);
       font-size: 0.74rem;
       border: 1px dashed #2a3558;
       border-radius: 7px;
@@ -292,7 +290,61 @@
 
     .summary-table { width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 0.9rem; }
     .summary-table th, .summary-table td { padding: 8px 10px; border-bottom: 1px solid var(--border); text-align: left; }
-    .hidden { display: none !important; }
+    .hidden, [hidden] { display: none !important; }
+    body, td { overflow-wrap: anywhere; }
+    :focus-visible { outline: 3px solid #67e8f9; outline-offset: 2px; }
+    :is(button, input, a, iframe, [tabindex], .player-card) { scroll-margin-block: 9rem 1rem; }
+    button, .toggle-label { min-height: 44px; touch-action: manipulation; }
+    .icon-btn { min-width: 44px; }
+    #round-time { font-variant-numeric: tabular-nums; white-space: nowrap; }
+    #round-time.urgent, #round-notice { color: #fde68a; }
+    #round-notice { flex-basis: 100%; }
+    .header-actions, .player-info, .player-controls, .pool-header { flex-wrap: wrap; }
+    .player-controls { flex-shrink: 1; }
+    .player-title { white-space: normal; }
+    .player-meta { flex: 1 1 220px; }
+    .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    #tier-picker {
+      width: min(94vw, 520px);
+      max-height: 90dvh;
+      padding: 18px;
+      background: var(--panel);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+    }
+    #tier-picker::backdrop { background: rgb(0 0 0 / 70%); }
+    #tier-picker h2 { font-size: 1rem; margin: 0 0 14px; }
+    #tier-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+    #tier-options button {
+      padding: 10px 4px;
+      background: var(--panel-2);
+      color: var(--text);
+      border-top: 5px solid var(--tier-color);
+    }
+    #tier-options button:hover, #tier-options button[aria-pressed=true] { background: #394873; }
+    #tier-options strong { display: block; font-size: 1rem; }
+    #tier-options span { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+    .picker-actions { margin-top: 14px; display: flex; gap: 10px; justify-content: flex-end; }
+    @media (max-width: 1024px) {
+      .workspace { padding: 12px; gap: 12px; }
+      header { padding: 8px 12px; gap: 6px; }
+      .center-screen { margin: 20px auto; padding: 18px; }
+      .pool-list, .pool-card { padding: 4px; }
+      .pool-header { padding: 8px; margin-bottom: 0; }
+      .tier-row { grid-template-columns: 58px minmax(0, 1fr); }
+      .drag-grip, .tier-row .clip-num { display: none; }
+      .player-controls { width: 100%; justify-content: space-between; gap: 4px; }
+      .player-controls button { flex: 1; }
+      .toggle-label { flex-basis: 100%; }
+      body:has(#screen-vote:not(.hidden)) h1 { display: none; }
+      .brand { gap: 8px; }
+      .header-actions button, .player-controls button { padding: 8px; font-size: 0.84rem; }
+    }
+    @media (max-height: 540px) {
+      header { position: static; }
+      .left-col { position: static; }
+    }
   </style>
 </head>
 <body>
@@ -300,28 +352,33 @@
     <div class="brand">
       <h1 id="app-title">Ankieta Najlepszych Klipów 2026 Avalkiza</h1>
       <span id="progress-pill" class="pill hidden">Przypisano: <strong id="placed-count">0</strong> / <strong id="total-count">7</strong></span>
+      <span id="round-time" role="timer" hidden></span>
     </div>
     <div class="header-actions">
       <button id="btn-reset" class="btn-ghost hidden" type="button">Wyczyść układ</button>
       <button id="btn-submit" class="btn-primary hidden" type="button" disabled>Zapisz głos</button>
+      <button id="btn-restart" type="button" class="btn-ghost hidden">Nowa runda</button>
     </div>
+    <div id="round-notice" role="alert" hidden></div>
+    <div id="vote-error" role="alert" hidden></div>
   </header>
+  <div id="changes" class="sr-only" role="status"></div>
 
   <!-- Start screen -->
   <section id="screen-start" class="center-screen">
-    <h2 id="start-title">Najlepszy Klip 2026</h2>
+    <h2 id="start-title" tabindex="-1">Najlepszy Klip 2026</h2>
     <p>
-      Wylosujemy dla Ciebie zestaw siedmiu klipów
+      Wylosujemy dla Ciebie zestaw klipów
       (każdy klip z całej puli jest oceniany zbliżoną liczbę razy).
     </p>
     <ul class="rules">
       <li>Obejrzyj każdy klip.</li>
-      <li>Przeciągnij (lub kliknij) każdy z <strong id="rule-k">7</strong> klipów na wybraną pozycję na liście rankingowej.</li>
-      <li>W tierach od <strong>A</strong> do <strong>F</strong> mogą znaleźć się <strong>co najwyżej 2 klipy</strong>, a w pozostałych (<strong>SS, S, FF</strong>) <strong>co najwyżej 1 klip</strong>.</li>
-      <li>Wszystkie <strong id="rule-k2">7</strong> klipów musi zostać umieszczonych przed zapisaniem głosu.</li>
+      <li>Wybierz tytuł klipu lub przycisk „Oceń klip”, a następnie tier. Możesz też przeciągać klipy.</li>
+      <li id="capacity-rule">Przy każdym tierze zobaczysz liczbę dostępnych miejsc.</li>
+      <li>Runda obejmuje maksymalnie <strong id="rule-k">7</strong> klipów. Przed zapisem przypisz wszystkie klipy.</li>
       <li>Dla każdej ankiety zestaw klipów jest losowany — możesz wypełnić ankietę parę razy.</li>
     </ul>
-    <div id="start-error" class="error-box hidden"></div>
+    <div id="start-error" class="error-box hidden" role="alert"></div>
     <button id="btn-start" class="btn-primary" style="width:100%; padding:14px;" type="button">
       Przejdź do oceniania
     </button>
@@ -336,7 +393,7 @@
         </div>
         <div class="player-info">
           <div class="player-meta">
-            <div class="player-title" id="player-title">Wybierz klip do obejrzenia</div>
+            <div class="player-title" id="player-title" tabindex="-1">Wybierz klip do obejrzenia</div>
             <div class="player-sub" id="player-sub">Odtwarzacz Twitch</div>
           </div>
           <div class="player-controls">
@@ -344,6 +401,7 @@
               <input id="chk-auto-next" type="checkbox" checked style="accent-color:var(--accent); cursor:pointer;">
               Auto-następny
             </label>
+            <button id="btn-rate" class="btn-primary" type="button">Oceń klip</button>
             <button id="btn-next-clip" class="btn-ghost" type="button">Następny ⏭</button>
           </div>
         </div>
@@ -352,18 +410,27 @@
       <div class="pool-card">
         <div class="pool-header">
           <h2>Do przypisania (<span id="pool-count">0</span>)</h2>
-          <span style="font-size:0.78rem; color:var(--muted);">Przeciągnij na tier lub kliknij kartę → kliknij tier</span>
+          <span style="font-size:0.78rem; color:var(--muted);">Wybierz tytuł, aby ocenić klip.</span>
         </div>
         <div id="pool-list" class="pool-list"></div>
       </div>
     </div>
 
-    <div class="tiers-col" id="tiers-col"></div>
+    <section class="tiers-col" id="tiers-col" aria-label="Twój ranking"></section>
   </main>
+
+  <dialog id="tier-picker" aria-labelledby="picker-title">
+    <h2 id="picker-title"></h2>
+    <div id="tier-options"></div>
+    <div class="picker-actions">
+      <button type="button" id="btn-unplace" class="btn-ghost">Cofnij do puli</button>
+      <button type="button" id="btn-cancel" class="btn-ghost">Anuluj</button>
+    </div>
+  </dialog>
 
   <!-- Done screen -->
   <section id="screen-done" class="center-screen hidden">
-    <h2>Dziękujemy! Twój głos został zapisany</h2>
+    <h2 id="done-title" tabindex="-1">Dziękujemy! Twój głos został zapisany</h2>
     <p>Oto Twój ranking klipów w tej rundzie:</p>
     <table class="summary-table">
       <thead><tr><th>Tier</th><th>Punkty</th><th>Klip</th></tr></thead>
@@ -371,19 +438,19 @@
     </table>
     <div style="display:flex; gap:10px; margin-top:18px;">
       <button id="btn-another" class="btn-primary" style="flex:1;" type="button">
-        Oceń kolejne <span id="btn-another-k">7</span> klipów
+        Oceń kolejne klipy
       </button>
     </div>
   </section>
 
+  <script src="/drafts.js"></script>
   <script>
     const state = {
       token: null,
       clips: [],        // Round clips
       tiers: [],        // Tier config list with max_clips
-      placements: {},   // tierCode -> [clipId, ...]
+      placements: Object.create(null),   // tierCode -> [clipId, ...]
       playingId: null,
-      selectedId: null,
       dragClipId: null,
     };
 
@@ -396,10 +463,12 @@
     function isLightColor(hex) {
       const c = hex.replace("#", "");
       if (c.length !== 6) return false;
-      const r = parseInt(c.slice(0, 2), 16);
-      const g = parseInt(c.slice(2, 4), 16);
-      const b = parseInt(c.slice(4, 6), 16);
-      return (0.299 * r + 0.587 * g + 0.114 * b) > 145;
+      // Pick whichever of black or white has higher contrast on the tier color.
+      const [r, g, b] = [0, 2, 4].map(i => {
+        const v = parseInt(c.slice(i, i + 2), 16) / 255;
+        return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+      });
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.179;
     }
 
     function escapeHtml(str) {
@@ -419,7 +488,7 @@
     }
 
     function getTierList(tierCode) {
-      return state.placements[tierCode] || [];
+      return Object.hasOwn(state.placements, tierCode) ? state.placements[tierCode] : [];
     }
 
     function getTierOfClip(clipId) {
@@ -446,6 +515,7 @@
       const clip = getClipById(clipId);
       if (!clip) return;
       state.playingId = clipId;
+      $("btn-rate").setAttribute("aria-label", "Oceń klip: " + clip.title);
 
       const wrap = $("player-wrap");
       if (clip.clip_slug) {
@@ -483,13 +553,45 @@
       else delete state.placements[tierCode];
     }
 
+    function pickTier(clip) {
+      const current = getTierOfClip(clip.id);
+      const picker = $("tier-picker");
+      $("picker-title").textContent = "Wybierz tier dla klipu „" + clip.title + "”";
+      $("tier-options").replaceChildren();
+      for (const tier of state.tiers) {
+        const ids = getTierList(tier.code);
+        const choice = document.createElement("button");
+        choice.type = "button";
+        choice.style.setProperty("--tier-color", tier.color);
+        const label = document.createElement("strong");
+        label.textContent = tier.name;
+        const full = ids.length >= tier.max_clips;
+        const selected = current === tier.code;
+        const hint = selected ? "Tutaj jest klip" : full
+          ? (current ? "Zamień" : "Zastąp") + ": " + getClipById(ids.at(-1)).title
+          : ids.length + "/" + tier.max_clips;
+        choice.setAttribute("aria-pressed", selected);
+        const detail = document.createElement("span");
+        detail.textContent = hint;
+        choice.title = hint;
+        choice.append(label, formatPoints(tier.points), detail);
+        choice.addEventListener("click", () => {
+          picker.close();
+          if (!selected) placeClipInTier(clip.id, tier.code);
+        });
+        $("tier-options").appendChild(choice);
+      }
+      $("btn-unplace").hidden = !current;
+      $("btn-unplace").onclick = () => {
+        picker.close();
+        unplaceClip(clip.id);
+      };
+      picker.showModal();
+    }
+
     function placeClipInTier(clipId, targetTierCode) {
       const fromTier = getTierOfClip(clipId);
-      if (fromTier === targetTierCode) {
-        state.selectedId = null;
-        renderAll();
-        return;
-      }
+      if (fromTier === targetTierCode) return;
 
       const tierCfg = getTierConfig(targetTierCode);
       const maxClips = tierCfg ? tierCfg.max_clips : 1;
@@ -509,8 +611,9 @@
 
       targetList.push(clipId);
       state.placements[targetTierCode] = targetList;
-      state.selectedId = null;
 
+      $("changes").textContent = getClipById(clipId).title + " — tier " + tierCfg.name
+        + ". Przypisano " + getAllPlacedIds().size + " z " + state.clips.length + ".";
       // Auto-play next unplaced clip when moving from pool
       if (!fromTier && $("chk-auto-next").checked) {
         const placedIds = getAllPlacedIds();
@@ -529,7 +632,7 @@
     function unplaceClip(clipId) {
       const fromTier = getTierOfClip(clipId);
       if (fromTier) removeFromTier(fromTier, clipId);
-      state.selectedId = null;
+      $("changes").textContent = "Cofnięto do puli: " + getClipById(clipId).title;
       renderAll();
     }
 
@@ -538,7 +641,7 @@
       const card = document.createElement("div");
       card.className = "clip-card";
       if (state.playingId === clip.id) card.classList.add("playing");
-      if (state.selectedId === clip.id) card.classList.add("selected");
+      card.dataset.clipId = clip.id;
       card.draggable = true;
 
       const subParts = [];
@@ -548,34 +651,36 @@
       card.innerHTML = `
         <span class="drag-grip" title="Przeciągnij">⋮⋮</span>
         <span class="clip-num">#${idx}</span>
-        <div class="clip-body">
-          <div class="clip-title" title="${escapeHtml(clip.title)}">${escapeHtml(clip.title)}</div>
-          <div class="clip-sub">${escapeHtml(subParts.join(" • "))}</div>
-        </div>
+        <button type="button" class="clip-body">
+          <span class="clip-title" title="${escapeHtml(clip.title)}">${escapeHtml(clip.title)}</span>
+          <span class="clip-sub">${escapeHtml(subParts.join(" • "))}</span>
+        </button>
         <div class="clip-btns">
           <button type="button" class="icon-btn play-btn" title="Odtwórz klip">▶</button>
           ${inTierCode ? '<button type="button" class="icon-btn remove remove-btn" title="Cofnij do puli">✕</button>' : ""}
         </div>
       `;
 
+      const tier = inTierCode ? ", tier " + getTierConfig(inTierCode).name : "";
+      card.querySelector(".clip-body").setAttribute("aria-label", "Wybierz tier: " + clip.title + tier);
+      card.querySelector(".play-btn").setAttribute("aria-label", "Odtwórz: " + clip.title);
       card.querySelector(".play-btn").addEventListener("click", (e) => {
         e.stopPropagation();
         playClip(clip.id);
+        $("btn-rate").focus({preventScroll: true});
+        $("player-wrap").parentElement.scrollIntoView({block: "nearest"});
       });
 
       const remBtn = card.querySelector(".remove-btn");
       if (remBtn) {
+        remBtn.setAttribute("aria-label", "Cofnij do puli: " + clip.title);
         remBtn.addEventListener("click", (e) => {
           e.stopPropagation();
           unplaceClip(clip.id);
         });
       }
 
-      card.addEventListener("click", (e) => {
-        e.stopPropagation();
-        state.selectedId = state.selectedId === clip.id ? null : clip.id;
-        renderAll();
-      });
+      card.addEventListener("click", () => pickTier(clip));
 
       card.addEventListener("dragstart", (e) => {
         state.dragClipId = clip.id;
@@ -594,6 +699,8 @@
     }
 
     function renderAll() {
+      drafts.save(state.placements);
+      const focusId = document.activeElement.closest(".clip-card")?.dataset.clipId;
       const placedIds = getAllPlacedIds();
       const unplaced = state.clips.filter((c) => !placedIds.has(c.id));
 
@@ -602,7 +709,7 @@
       $("pool-count").textContent = unplaced.length;
 
       const ready = placedIds.size === state.clips.length && state.clips.length > 0;
-      $("btn-submit").disabled = !ready;
+      $("btn-submit").disabled = !ready || drafts.expired();
       $("progress-pill").classList.toggle("ready", ready);
 
       // Pool
@@ -623,11 +730,12 @@
         const placedList = getTierList(tier.code);
         const row = document.createElement("div");
         row.className = "tier-row";
-        if (state.selectedId) row.classList.add("selectable");
+        row.setAttribute("role", "group");
+        row.setAttribute("aria-label", "Tier " + tier.name);
 
         const badge = document.createElement("div");
         badge.className = "tier-badge " + (isLightColor(tier.color) ? "dark-text" : "light-text");
-        badge.style.background = tier.color;
+        badge.style.backgroundColor = tier.color;
         badge.title = tier.description || tier.name;
         badge.innerHTML = `
           <div class="tier-label">${escapeHtml(tier.name)}</div>
@@ -639,10 +747,10 @@
         slot.className = "tier-slot";
 
         if (placedList.length === 0) {
-          const hint = state.selectedId
-            ? "Kliknij tutaj, aby umieścić zaznaczony klip"
-            : (tier.max_clips > 1 ? `Przeciągnij do ${tier.max_clips} klipów` : "Przeciągnij klip tutaj (max 1)");
-          slot.innerHTML = `<div class="slot-empty">${hint}</div>`;
+          const hint = document.createElement("div");
+          hint.className = "slot-empty";
+          hint.textContent = tier.description || "Wolne miejsce";
+          slot.appendChild(hint);
         } else {
           for (const cid of placedList) {
             const clip = getClipById(cid);
@@ -651,14 +759,11 @@
           if (placedList.length < tier.max_clips) {
             const extra = document.createElement("div");
             extra.className = "slot-extra";
-            extra.textContent = state.selectedId ? "+ Kliknij, aby dodać 2. klip" : "+ 1 wolne miejsce";
+            extra.textContent = "+ 1 wolne miejsce";
             slot.appendChild(extra);
           }
         }
 
-        row.addEventListener("click", () => {
-          if (state.selectedId) placeClipInTier(state.selectedId, tier.code);
-        });
         row.addEventListener("dragover", (e) => {
           e.preventDefault();
           e.dataTransfer.dropEffect = "move";
@@ -670,13 +775,19 @@
         row.addEventListener("drop", (e) => {
           e.preventDefault();
           row.classList.remove("drag-over");
-          const clipId = state.dragClipId || e.dataTransfer.getData("text/plain");
+          const clipId = state.dragClipId;
+          state.dragClipId = null;
           if (clipId) placeClipInTier(clipId, tier.code);
         });
 
         row.appendChild(badge);
         row.appendChild(slot);
         tiersEl.appendChild(row);
+      }
+      if (focusId) {
+        const moved = Array.from(document.querySelectorAll(".clip-card"))
+          .find(card => card.dataset.clipId === focusId);
+        moved?.querySelector(".clip-body").focus();
       }
     }
 
@@ -687,7 +798,8 @@
     poolListEl.addEventListener("drop", (e) => {
       e.preventDefault();
       poolListEl.classList.remove("drag-over");
-      const clipId = state.dragClipId || e.dataTransfer.getData("text/plain");
+      const clipId = state.dragClipId;
+      state.dragClipId = null;
       if (clipId) unplaceClip(clipId);
     });
 
@@ -695,13 +807,18 @@
       try {
         const res = await fetch("/api/config");
         const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "Nie udało się pobrać zasad ankiety.");
         document.title = data.title;
+        const doubles = data.tiers.filter(tier => tier.max_clips === 2).map(tier => tier.name);
+        $("capacity-rule").textContent = doubles.length
+          ? "Po dwa klipy w tierach " + doubles.join(", ") + ", po jednym w pozostałych."
+          : "W każdym tierze możesz umieścić jeden klip.";
         $("app-title").textContent = data.title;
         $("rule-k").textContent = data.items_per_round;
-        $("rule-k2").textContent = data.items_per_round;
-        $("btn-another-k").textContent = data.items_per_round;
+        $("start-title").textContent = data.title;
       } catch (err) {
-        console.error(err);
+        $("start-error").textContent = drafts.message(err);
+        $("start-error").classList.remove("hidden");
       }
     }
 
@@ -715,11 +832,20 @@
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || "Nie udało się rozpocząć rundy.");
 
+        if (data.finished) {
+          drafts.clear();
+          $("screen-done").classList.add("hidden");
+          $("start-title").textContent = "Wszystkie klipy ocenione. Dziękujemy!";
+          $("btn-start").classList.add("hidden");
+          $("screen-start").querySelectorAll("p, ul").forEach(el => el.hidden = true);
+          $("screen-start").classList.remove("hidden");
+          $("start-title").focus();
+          return;
+        }
         state.token = data.token;
         state.clips = data.clips;
         state.tiers = data.tiers;
-        state.placements = {};
-        state.selectedId = null;
+        state.placements = drafts.begin(data);
         state.playingId = null;
 
         $("screen-start").classList.add("hidden");
@@ -729,10 +855,12 @@
         $("btn-reset").classList.remove("hidden");
         $("btn-submit").classList.remove("hidden");
 
-        renderAll();
-        if (state.clips.length > 0) playClip(state.clips[0].id);
+        const next = state.clips.find(clip => !getTierOfClip(clip.id)) || state.clips[0];
+        playClip(next.id);
+        $("btn-rate").focus({ preventScroll: true });
+        window.scrollTo(0, 0);
       } catch (err) {
-        errEl.textContent = err.message;
+        errEl.textContent = drafts.message(err);
         errEl.classList.remove("hidden");
         $("screen-done").classList.add("hidden");
         $("screen-vote").classList.add("hidden");
@@ -744,11 +872,15 @@
     }
 
     async function submitVote() {
+      if (drafts.expired()) return;
+      $("vote-error").hidden = true;
+      $("screen-vote").inert = true;
+      $("btn-reset").disabled = true;
       const btn = $("btn-submit");
       btn.disabled = true;
       btn.textContent = "Zapisywanie...";
       try {
-        const assignments = {};
+        const assignments = Object.create(null);
         for (const [tierCode, clipIds] of Object.entries(state.placements)) {
           for (const clipId of clipIds) {
             assignments[clipId] = tierCode;
@@ -762,6 +894,7 @@
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || "Nie udało się zapisać głosu.");
 
+        drafts.clear();
         $("player-wrap").innerHTML = "";
         const tbody = $("done-summary");
         tbody.innerHTML = "";
@@ -779,25 +912,35 @@
         $("btn-reset").classList.add("hidden");
         $("btn-submit").classList.add("hidden");
         $("screen-done").classList.remove("hidden");
+        $("done-title").focus();
       } catch (err) {
-        alert("Błąd: " + err.message);
-        btn.disabled = false;
+        $("vote-error").textContent = drafts.message(err);
+        $("vote-error").hidden = false;
+        btn.disabled = drafts.expired();
       } finally {
+        $("screen-vote").inert = false;
+        $("btn-reset").disabled = false;
         btn.textContent = "Zapisz głos";
       }
     }
 
+    $("btn-rate").addEventListener("click", () => pickTier(getClipById(state.playingId)));
+    $("btn-cancel").addEventListener("click", () => $("tier-picker").close());
     $("btn-start").addEventListener("click", startRound);
     $("btn-another").addEventListener("click", startRound);
     $("btn-next-clip").addEventListener("click", playNextClip);
     $("btn-reset").addEventListener("click", () => {
-      state.placements = {};
-      state.selectedId = null;
+      state.placements = Object.create(null);
+      $("changes").textContent = "Wyczyszczono układ.";
       renderAll();
     });
     $("btn-submit").addEventListener("click", submitVote);
 
-    loadConfig();
+    $("btn-start").disabled = true;
+    loadConfig().then(() => {
+      $("btn-start").disabled = false;
+      if (drafts.hasDraft()) startRound();
+    });
   </script>
 </body>
 </html>

@@ -2,16 +2,15 @@ FROM python:3.12-slim
 
 RUN useradd --create-home --uid 1000 appuser \
     && mkdir -p /app /data /config \
-    && chown -R appuser:appuser /app /data /config
+    && chown appuser:appuser /data
 
 WORKDIR /app
 
-COPY --chown=appuser:appuser app.py poll_single.html poll_double_sf.html ./
-RUN cp /app/poll_single.html /app/poll.html
+COPY app.py poll.html drafts.js ./
 
 USER appuser
 
-ENV PYTHONUNBUFFERED=1
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 
 EXPOSE 8000
 

@@ -1,0 +1,31 @@
+name: Poll tests
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      ADMIN_PASSWORD: test-only
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Run unit and HTTP tests
+        run: |
+          python3 -m unittest -v
+          node --test test_drafts.js
+      - name: Check concurrent voting
+        run: python3 benchmark.py --rounds 100 --workers 4
+      - name: Build and verify the Compose service
+        run: |
+          docker compose config --quiet
+          docker compose up --build --wait --wait-timeout 90
+          curl --fail --silent --show-error http://localhost:8000/health
+      - name: Stop the test service
+        if: always()
+        run: docker compose down --volumes

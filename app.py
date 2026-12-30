@@ -8,6 +8,7 @@ import hmac
 import html
 import io
 import json
+import math
 import os
 import random
 import re
@@ -17,6 +18,8 @@ import string
 import threading
 import time
 from collections import Counter, defaultdict
+from contextlib import closing, contextmanager
+from collections.abc import Iterator
 from http import HTTPStatus
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -27,8 +30,6 @@ from urllib.parse import urlparse
 
 TOKEN_CHARS = string.ascii_letters + string.digits
 CLIP_SLUG_RE = re.compile(r"(?:/clip/|clips\.twitch\.tv/)([A-Za-z0-9_-]+)")
-POLL_MODE_RE = re.compile(r'<meta\s+name="poll-mode"\s+content="([a-z0-9_]+)"', re.IGNORECASE)
-
 # Tiers that allow up to 2 clips in double mode (A through F)
 DOUBLE_TIERS = {"A", "B", "C", "D", "E", "F"}
 
@@ -40,11 +41,18 @@ class Config:
         self.clips_csv = Path(os.environ.get("CLIPS_CSV", "/config/clips.csv"))
         self.tiers_file = Path(os.environ.get("TIERS_FILE", "/config/tiers.json"))
         self.poll_html = Path(os.environ.get("POLL_HTML", "/app/poll.html"))
+        self.poll_mode = os.environ.get("POLL_MODE", "single")
+        if self.poll_mode not in ("single", "double_af"):
+            raise ValueError("POLL_MODE must be single or double_af.")
         self.data_dir = Path(os.environ.get("DATA_DIR", "/data"))
         self.items_per_round = int(os.environ.get("ITEMS_PER_ROUND", "7"))
+        self.allow_repeats = os.environ.get("ALLOW_REPEATS", "0") == "1"
         self.max_weight_tolerance = int(os.environ.get("MAX_WEIGHT_TOLERANCE", "2"))
         self.session_ttl_seconds = int(os.environ.get("SESSION_TTL_SECONDS", "1800"))
         self.poll_title = os.environ.get("POLL_TITLE", "Clips 2026 - Ranked Tier List")
+        self.starts_per_minute = int(os.environ.get("STARTS_PER_MINUTE", "120"))
+        if self.starts_per_minute < 0:
+            raise ValueError("STARTS_PER_MINUTE cannot be negative.")
         self.admin_user = os.environ.get("ADMIN_USER", "admin")
         self.admin_password = os.environ.get("ADMIN_PASSWORD", "")
 
@@ -57,17 +65,6 @@ def extract_clip_slug(url: str, fallback_id: str) -> str:
     if fallback_id and re.fullmatch(r"[A-Za-z0-9_-]{8,}", fallback_id):
         return fallback_id
     return ""
-
-
-def detect_poll_mode(html_path: Path) -> str:
-    """Read poll mode ('single' or 'double') from the mounted HTML file."""
-    if not html_path.is_file():
-        return "single"
-    head = html_path.read_text(encoding="utf-8", errors="replace")[:2048]
-    match = POLL_MODE_RE.search(head)
-    if match and match.group(1).lower() in ("double", "double_af", "double_sf"):
-        return "double_af"
-    return "single"
 
 
 def load_tiers(path: Path) -> list[dict[str, Any]]:
@@ -86,6 +83,8 @@ def load_tiers(path: Path) -> list[dict[str, Any]]:
             raise ValueError(f"Duplicate or empty tier code: {code!r}")
         seen_codes.add(code)
         pts = float(entry["points"])
+        if not math.isfinite(pts):
+            raise ValueError("Tier points must be finite.")
         tiers.append(
             {
                 "code": code,
@@ -157,25 +156,38 @@ class PollStore:
         self.clips_by_id = {c["id"]: c for c in self.clips}
         self.base_tiers = load_tiers(cfg.tiers_file)
         self.tiers_by_code = {t["code"]: t for t in self.base_tiers}
+        if not self.clips or len(self.clips_by_id) != len(self.clips):
+            raise ValueError("Provide a non-empty pool with unique clip IDs.")
+        for clip in self.clips:
+            url = urlparse(clip["url"])
+            if url.scheme not in ("http", "https") or not url.hostname:
+                raise ValueError(f"Invalid clip URL for {clip['id']}")
+        if cfg.items_per_round < 1 or cfg.session_ttl_seconds < 1:
+            raise ValueError("Round size and session TTL must be positive.")
         self._init_db()
 
     def get_mode_and_tiers(self) -> tuple[str, list[dict[str, Any]]]:
         """Return active poll mode and tiers enriched with max_clips capacity."""
-        mode = detect_poll_mode(self.cfg.poll_html)
+        mode = self.cfg.poll_mode
         enriched: list[dict[str, Any]] = []
         for tier in self.base_tiers:
             max_clips = 2 if (mode == "double_af" and tier["code"] in DOUBLE_TIERS) else 1
             enriched.append({**tier, "max_clips": max_clips})
+        if sum(t["max_clips"] for t in enriched) < min(self.cfg.items_per_round, len(self.clips)):
+            raise ValueError("Round exceeds tier capacity.")
         return mode, enriched
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path, timeout=30)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL")
-        return conn
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        with closing(sqlite3.connect(self.db_path, timeout=30)) as conn:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA journal_mode=WAL")
+            with conn:
+                yield conn
 
     def _init_db(self) -> None:
         with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS sessions (
@@ -205,66 +217,96 @@ class PollStore:
             conn.execute("CREATE INDEX IF NOT EXISTS idx_votes_clip ON votes (clip_id)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_votes_voter ON votes (voter_id)")
 
-    def _compute_exposure(
-        self, conn: sqlite3.Connection
-    ) -> tuple[Counter[str], Counter[str], dict[str, int]]:
-        """Count completed and active (non-expired pending) exposures per clip."""
-        now = time.time()
-        cutoff = now - self.cfg.session_ttl_seconds
-        completed_counts: Counter[str] = Counter()
-        active_counts: Counter[str] = Counter()
-        sessions = {"total": 0, "completed": 0, "active": 0, "expired": 0}
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_pending ON sessions(status, created_at)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_owner ON sessions(voter_id, status)")
+            conn.execute("CREATE TABLE IF NOT EXISTS counters (name TEXT PRIMARY KEY, value INTEGER)")
+            conn.execute("INSERT OR IGNORE INTO counters VALUES ('expired', 0)")
 
-        rows = conn.execute("SELECT clip_ids_json, created_at, status FROM sessions").fetchall()
-        for row in rows:
-            sessions["total"] += 1
-            clip_ids = json.loads(row["clip_ids_json"])
-            if row["status"] == "completed":
-                sessions["completed"] += 1
-                for cid in clip_ids:
-                    if cid in self.clips_by_id:
-                        completed_counts[cid] += 1
-            elif float(row["created_at"]) >= cutoff:
-                sessions["active"] += 1
-                for cid in clip_ids:
-                    if cid in self.clips_by_id:
-                        active_counts[cid] += 1
-            else:
-                sessions["expired"] += 1
+            # Rebuild derived counts on startup, including databases from older versions.
+            # A pending clip counts once; submitting replaces it with one vote, so only
+            # allocation and expiry change its effective exposure.
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS exposure (clip_id TEXT PRIMARY KEY, n INTEGER NOT NULL)"
+            )
+            conn.execute("DELETE FROM exposure")
+            conn.execute("INSERT INTO exposure SELECT clip_id, COUNT(*) FROM votes GROUP BY clip_id")
+            pending = Counter()
+            for row in conn.execute("SELECT clip_ids_json FROM sessions WHERE status='pending'"):
+                pending.update(json.loads(row[0]))
+            self._add_exposure(conn, pending)
 
-        return completed_counts, active_counts, sessions
+    @staticmethod
+    def _add_exposure(conn: sqlite3.Connection, counts: Counter[str]) -> None:
+        conn.executemany(
+            "INSERT INTO exposure(clip_id, n) VALUES (?, ?) "
+            "ON CONFLICT(clip_id) DO UPDATE SET n=n+excluded.n",
+            counts.items(),
+        )
+
+    def _expire_sessions(self, conn: sqlite3.Connection) -> None:
+        cutoff = time.time() - self.cfg.session_ttl_seconds
+        expired = Counter()
+        for row in conn.execute(
+            "SELECT clip_ids_json FROM sessions WHERE status='pending' AND created_at <= ?",
+            (cutoff,),
+        ):
+            expired.update(json.loads(row[0]))
+        if expired:
+            removed = conn.execute(
+                "DELETE FROM sessions WHERE status='pending' AND created_at <= ?", (cutoff,)
+            ).rowcount
+            conn.executemany(
+                "UPDATE exposure SET n=n-? WHERE clip_id=?",
+                ((n, cid) for cid, n in expired.items()),
+            )
+            conn.execute("UPDATE counters SET value=value+? WHERE name='expired'", (removed,))
+
+    def _exposure(self, conn: sqlite3.Connection) -> Counter[str]:
+        return Counter(dict(conn.execute("SELECT clip_id, n FROM exposure")))
 
     def allocate_session(self, voter_id: str) -> dict[str, Any]:
-        """Select K distinct clips via Adaptive Least-Filled; never blocks when <K unseen remain."""
+        """Resume a pending round or select the least exposed unrated clips."""
         k = self.cfg.items_per_round
         mode, tiers = self.get_mode_and_tiers()
-        total_capacity = sum(t["max_clips"] for t in tiers)
-        if total_capacity < k:
-            raise ValueError(f"Total tier capacity ({total_capacity}) is smaller than {k} clips.")
-        if len(self.clips) < k:
-            raise ValueError(f"Clip pool ({len(self.clips)}) is smaller than {k} clips per round.")
-
         with self.lock, self._connect() as conn:
-            completed_counts, active_counts, _ = self._compute_exposure(conn)
+            conn.execute("BEGIN IMMEDIATE")
+            self._expire_sessions(conn)
             voter_rows = conn.execute(
                 "SELECT clip_id, COUNT(*) AS cnt FROM votes WHERE voter_id = ? GROUP BY clip_id",
                 (voter_id,),
             ).fetchall()
             voter_counts: Counter[str] = Counter({r["clip_id"]: int(r["cnt"]) for r in voter_rows})
 
-            weights = {
-                c["id"]: completed_counts[c["id"]] + active_counts[c["id"]]
-                for c in self.clips
-            }
-            min_weight = min(weights.values())
+            eligible = [c for c in self.clips if self.cfg.allow_repeats or c["id"] not in voter_counts]
+            eligible_ids = {c["id"] for c in eligible}
+            if not eligible:
+                return {"finished": True}
+
+            pending = conn.execute(
+                "SELECT token, clip_ids_json, created_at FROM sessions WHERE voter_id=? AND status='pending' "
+                "ORDER BY created_at DESC LIMIT 1", (voter_id,)
+            ).fetchone()
+            if pending:
+                ids = json.loads(pending["clip_ids_json"])
+                if len(ids) == min(k, len(eligible)) and all(
+                    cid in eligible_ids for cid in ids
+                ):
+                    return {
+                        "expires_at": pending["created_at"] + self.cfg.session_ttl_seconds,
+                        "token": pending["token"], "mode": mode, "tiers": tiers,
+                        "clips": [self.clips_by_id[cid] for cid in ids],
+                    }
+
+            weights = self._exposure(conn)
+            min_weight = min(weights[c["id"]] for c in eligible)
             max_allowed = min_weight + max(0, self.cfg.max_weight_tolerance)
 
             # Priority:
-            # 1) Within global balance tolerance (weight <= min_weight + 2)
+            # 1) Within global balance tolerance (weight <= min_weight + tolerance)
             # 2) Fewest prior ratings by this voter (unseen clips first)
             # 3) Lowest global exposure weight (Adaptive Least-Filled)
             buckets: dict[tuple[int, int, int], list[dict[str, str]]] = defaultdict(list)
-            for clip in self.clips:
+            for clip in eligible:
                 cid = clip["id"]
                 w = weights[cid]
                 vc = voter_counts[cid]
@@ -289,47 +331,61 @@ class PollStore:
                 "VALUES (?, ?, ?, ?, 'pending')",
                 (token, voter_id, json.dumps([c["id"] for c in selected]), now),
             )
+            self._add_exposure(conn, Counter(c["id"] for c in selected))
 
             return {
+                "expires_at": now + self.cfg.session_ttl_seconds,
                 "token": token,
                 "mode": mode,
                 "clips": selected,
                 "tiers": tiers,
             }
 
-    def submit_vote(self, token: str, assignments: dict[str, str]) -> dict[str, Any]:
+    def submit_vote(self, voter_id: str, token: str, assignments: dict[str, str]) -> dict[str, Any]:
         """Validate tier capacity rules and store votes atomically."""
-        if not token or not isinstance(assignments, dict):
-            raise ValueError("Invalid submission payload.")
+        if not isinstance(token, str) or not token or not isinstance(assignments, dict):
+            raise ValueError("Nieprawidłowe dane głosu.")
 
         _, tiers = self.get_mode_and_tiers()
         max_by_tier = {t["code"]: t["max_clips"] for t in tiers}
 
         with self.lock, self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
-                "SELECT token, voter_id, clip_ids_json, status FROM sessions WHERE token = ?",
-                (token,),
+                "SELECT * FROM sessions WHERE token=? AND voter_id=?", (token, voter_id),
             ).fetchone()
             if not row:
-                raise ValueError("Unknown session token. Refresh the page and start again.")
-            if row["status"] == "completed":
-                raise ValueError("This round has already been submitted.")
+                raise ValueError("Brak aktywnej rundy. Włącz cookies i odśwież stronę.")
+            if row["created_at"] <= time.time() - self.cfg.session_ttl_seconds:
+                raise ValueError("Runda wygasła. Odśwież stronę, aby rozpocząć nową.")
+            if row["status"] != "pending":
+                raise ValueError("Głos w tej rundzie został już zapisany.")
 
             expected_ids = json.loads(row["clip_ids_json"])
             if set(assignments.keys()) != set(expected_ids):
-                raise ValueError(f"You must assign all {len(expected_ids)} clips before saving.")
+                raise ValueError("Przypisz wszystkie klipy przed zapisaniem głosu.")
+
+            seen = conn.execute(
+                "SELECT clip_id FROM votes WHERE voter_id=? AND created_at>=?",
+                (voter_id, row["created_at"] if self.cfg.allow_repeats else 0),
+            )
+            if any(r[0] in assignments for r in seen):
+                raise ValueError("Klip został już oceniony. Odśwież stronę.")
+            if not all(cid in self.clips_by_id and isinstance(assignments[cid], str)
+                       for cid in expected_ids):
+                raise ValueError("Nieprawidłowy klip lub tier.")
 
             tier_counts: Counter[str] = Counter()
             for clip_id in expected_ids:
                 tier_code = str(assignments[clip_id]).strip()
                 if tier_code not in max_by_tier:
-                    raise ValueError(f"Unknown tier code: {tier_code!r}")
+                    raise ValueError("Nieznany tier.")
                 tier_counts[tier_code] += 1
 
             for tier_code, count in tier_counts.items():
                 limit = max_by_tier[tier_code]
                 if count > limit:
-                    raise ValueError(f"Tier {tier_code} accepts at most {limit} clip(s).")
+                    raise ValueError(f"Przekroczono limit klipów w tierze {tier_code} (maks. {limit}).")
 
             now = time.time()
             vote_rows = []
@@ -353,7 +409,17 @@ class PollStore:
         """Compute leaderboard and Adaptive Least-Filled exposure balance stats."""
         mode, tiers = self.get_mode_and_tiers()
         with self.lock, self._connect() as conn:
-            completed_counts, active_counts, sessions = self._compute_exposure(conn)
+            conn.execute("BEGIN IMMEDIATE")
+            self._expire_sessions(conn)
+            active_counts = Counter()
+            active = 0
+            for row in conn.execute("SELECT clip_ids_json FROM sessions WHERE status='pending'"):
+                active_counts.update(json.loads(row[0]))
+                active += 1
+            completed = conn.execute("SELECT COUNT(*) FROM sessions WHERE status='completed'").fetchone()[0]
+            expired = conn.execute("SELECT value FROM counters WHERE name='expired'").fetchone()[0]
+            sessions = dict(active=active, completed=completed, expired=expired,
+                            total=active + completed + expired)
             vote_rows = conn.execute("SELECT clip_id, tier_code, points FROM votes").fetchall()
 
         points_sum: dict[str, float] = defaultdict(float)
@@ -372,7 +438,7 @@ class PollStore:
 
         for clip in self.clips:
             cid = clip["id"]
-            c = completed_counts[cid]
+            c = votes_cnt[cid]
             a = active_counts[cid]
             eff = c + a
             comp_vals.append(c)
@@ -440,10 +506,10 @@ class PollStore:
             writer.writerow(
                 [
                     idx,
-                    row["id"],
-                    row["title"],
+                    spreadsheet_text(row["id"]),
+                    spreadsheet_text(row["title"]),
                     row["url"],
-                    row["creator_name"],
+                    spreadsheet_text(row["creator_name"]),
                     row["votes"],
                     "" if row["avg_points"] is None else row["avg_points"],
                     row["total_points"],
@@ -473,8 +539,8 @@ class PollStore:
                     r["token"],
                     r["voter_id"],
                     ts,
-                    r["clip_id"],
-                    clip["title"],
+                    spreadsheet_text(r["clip_id"]),
+                    spreadsheet_text(clip["title"]),
                     clip["url"],
                     r["tier_code"],
                     tier["name"],
@@ -482,6 +548,11 @@ class PollStore:
                 ]
             )
         return "\ufeff" + buf.getvalue()
+
+
+def spreadsheet_text(value: str) -> str:
+    """Keep untrusted clip metadata from being interpreted as a spreadsheet formula."""
+    return "'" + value if value.lstrip().startswith(("=", "+", "-", "@")) else value
 
 
 def render_stats_html(data: dict[str, Any]) -> bytes:
@@ -586,6 +657,25 @@ def render_stats_html(data: dict[str, Any]) -> bytes:
 
 
 def make_handler(store: PollStore) -> type[BaseHTTPRequestHandler]:
+    drafts = Path(__file__).with_name("drafts.js")
+
+    # Count direct peers only. Forwarded headers are not trusted.
+    starts = Counter()
+    window = int(time.monotonic() // 60)
+    rate_lock = threading.Lock()
+
+    def allow_start(peer: str) -> bool:
+        nonlocal window
+        if not store.cfg.starts_per_minute:
+            return True
+        with rate_lock:
+            minute = int(time.monotonic() // 60)
+            if minute != window:
+                starts.clear()
+                window = minute
+            starts[peer] += 1
+            return starts[peer] <= store.cfg.starts_per_minute
+
     class Handler(BaseHTTPRequestHandler):
         def _get_or_create_voter_id(self) -> tuple[str, bool]:
             cookie = SimpleCookie()
@@ -606,6 +696,8 @@ def make_handler(store: PollStore) -> type[BaseHTTPRequestHandler]:
         ) -> None:
             self.send_response(status)
             self.send_header("Content-Type", content_type)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Content-Length", str(len(body)))
             if extra_headers:
                 for key, val in extra_headers.items():
@@ -622,16 +714,17 @@ def make_handler(store: PollStore) -> type[BaseHTTPRequestHandler]:
         def _check_admin_auth(self) -> bool:
             """Enforce HTTP Basic Auth on admin routes when ADMIN_PASSWORD is set."""
             expected_pass = store.cfg.admin_password
-            if not expected_pass:
-                return True
+            if not expected_pass.strip():
+                self.send_error(HTTPStatus.FORBIDDEN)
+                return False
             expected_user = store.cfg.admin_user
             auth_hdr = self.headers.get("Authorization", "")
             if auth_hdr.startswith("Basic "):
                 try:
                     decoded = base64.b64decode(auth_hdr[6:].strip()).decode("utf-8")
                     user, password = decoded.split(":", 1)
-                    if hmac.compare_digest(user, expected_user) and hmac.compare_digest(
-                        password, expected_pass
+                    if hmac.compare_digest(user.encode(), expected_user.encode()) and hmac.compare_digest(
+                        password.encode(), expected_pass.encode()
                     ):
                         return True
                 except Exception:
@@ -648,11 +741,29 @@ def make_handler(store: PollStore) -> type[BaseHTTPRequestHandler]:
             path = urlparse(self.path).path
 
             if path == "/health":
-                mode, tiers = store.get_mode_and_tiers()
+                try:
+                    mode, tiers = store.get_mode_and_tiers()
+                    for asset in (store.cfg.poll_html, drafts):
+                        with asset.open("rb") as stream:
+                            if not stream.read(1):
+                                raise ValueError("Empty asset")
+                    with store._connect() as conn:
+                        conn.execute("BEGIN IMMEDIATE")
+                        conn.execute("SELECT 1 FROM votes LIMIT 1")
+                        conn.execute("SELECT 1 FROM exposure LIMIT 1")
+                        conn.execute("SELECT 1 FROM sessions LIMIT 1")
+                        conn.execute("UPDATE counters SET value=value WHERE 0")
+                except (sqlite3.Error, OSError, ValueError):
+                    self._send_json(503, {"status": "unavailable"})
+                    return
                 self._send_json(
                     HTTPStatus.OK,
                     {"status": "ok", "mode": mode, "pool_size": len(store.clips), "tiers": len(tiers)},
                 )
+                return
+
+            if path == "/drafts.js":
+                self._send(HTTPStatus.OK, drafts.read_bytes(), "text/javascript; charset=utf-8")
                 return
 
             if path == "/":
@@ -707,13 +818,23 @@ def make_handler(store: PollStore) -> type[BaseHTTPRequestHandler]:
 
             self._send(HTTPStatus.NOT_FOUND, b"Not Found", "text/plain; charset=utf-8")
 
+        timeout = 15
+
         def do_POST(self) -> None:
+            if self.headers.get("Sec-Fetch-Site") == "cross-site":
+                self._send_json(403, {"error": "Żądanie z innej strony zostało odrzucone."})
+                return
             path = urlparse(self.path).path
 
             if path == "/api/start":
+                if not allow_start(self.client_address[0]):
+                    self._send_json(429, {"error": "Zbyt wiele prób. Spróbuj za minutę."},
+                                    {"Retry-After": "60"})
+                    return
                 voter_id, is_new = self._get_or_create_voter_id()
                 try:
                     session = store.allocate_session(voter_id)
+                    session["server_time"] = time.time()
                 except ValueError as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                     return
@@ -727,14 +848,26 @@ def make_handler(store: PollStore) -> type[BaseHTTPRequestHandler]:
 
             if path == "/api/submit":
                 try:
-                    length = int(self.headers.get("Content-Length", "0"))
-                    raw = self.rfile.read(min(length, 200_000)).decode("utf-8")
+                    size = self.headers.get("Content-Length", "")
+                    if not re.fullmatch(r"[0-9]{1,6}", size):
+                        raise ValueError("Nieprawidłowy rozmiar żądania.")
+                    length = int(size)
+                    if not 0 < length <= 200_000:
+                        raise ValueError("Nieprawidłowy rozmiar żądania.")
+                    raw = self.rfile.read(length).decode("utf-8")
                     body = json.loads(raw)
+                    if not isinstance(body, dict):
+                        raise ValueError("Nieprawidłowy format danych.")
+                    voter_id, _ = self._get_or_create_voter_id()
                     result = store.submit_vote(
-                        token=str(body.get("token") or ""),
+                        voter_id=voter_id,
+                        token=body.get("token") or "",
                         assignments=body.get("assignments") or {},
                     )
-                except (ValueError, json.JSONDecodeError) as exc:
+                except (RecursionError, json.JSONDecodeError, UnicodeError):
+                    self._send_json(400, {"error": "Nieprawidłowy format JSON."})
+                    return
+                except ValueError as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                     return
                 self._send_json(HTTPStatus.OK, result)
